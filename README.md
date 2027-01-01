@@ -18,6 +18,8 @@ Detach without losing your work. Re-attach from anywhere. Adopt processes that a
 
 [Features](#features) · [Quick start](#quick-start) · [Usage](#usage) · [How it works](#how-it-works) · [Adoption](#adopting-a-running-process) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
+<img src="demo.gif" alt="STAY demo — adopt a running process, detach, reattach, and replay output" width="820">
+
 </div>
 
 ---

@@ -4,7 +4,62 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>stay — persistent terminal sessions for Linux</title>
-<meta name="description" content="stay keeps terminal programs alive after you disconnect, lets you re-attach from another terminal, and can adopt already running processes.">
+<meta name="description" content="stay is a lightweight Linux terminal session manager and tmux alternative: detach without losing work, re-attach from anywhere, and adopt already-running processes.">
+<link rel="canonical" href="https://nikoshell.github.io/stay/">
+<meta name="theme-color" content="#0d1117">
+<meta name="keywords" content="terminal session manager, tmux alternative, screen alternative, persist terminal session, detach reattach terminal, adopt running process, linux pty, blood language">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="stay">
+<meta property="og:title" content="stay — persistent terminal sessions for Linux">
+<meta property="og:description" content="Detach without losing your work, re-attach from anywhere, and adopt already-running processes. One small Linux CLI, no config, no runtime dependencies beyond libc.">
+<meta property="og:url" content="https://nikoshell.github.io/stay/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="stay — persistent terminal sessions for Linux">
+<meta name="twitter:description" content="Detach without losing your work, re-attach from anywhere, and adopt already-running processes on Linux.">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "stay",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux x86-64",
+  "description": "Lightweight terminal session manager for Linux that keeps programs alive after disconnect, supports detach/reattach and multi-client attach, and can adopt already-running processes.",
+  "url": "https://nikoshell.github.io/stay/",
+  "downloadUrl": "https://github.com/nikoshell/stay/releases",
+  "softwareVersion": "0.1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "codeRepository": "https://github.com/nikoshell/stay"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How is stay different from tmux or GNU screen?",
+      "acceptedAnswer": {"@type": "Answer", "text": "stay covers the detach/reattach basics like tmux and screen, but it can also adopt an already-running process onto a new pseudo-terminal, needs no config file, and has no runtime dependencies beyond libc."}
+    },
+    {
+      "@type": "Question",
+      "name": "Which platforms does stay support?",
+      "acceptedAnswer": {"@type": "Answer", "text": "stay 0.1.0 targets Linux x86-64 and ships as a .deb package and a Nix flake."}
+    },
+    {
+      "@type": "Question",
+      "name": "Does stay need a config file or a background service?",
+      "acceptedAnswer": {"@type": "Answer", "text": "No. stay is zero-configuration and has no daemon service to install; each session is a small background process started on demand."}
+    },
+    {
+      "@type": "Question",
+      "name": "Can stay adopt a process that is already running?",
+      "acceptedAnswer": {"@type": "Answer", "text": "Yes. stay adopt <pid> moves an existing process under a new session using ptrace. On systems with Yama ptrace_scope=1, either relax the sysctl or have the target opt in with prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)."}
+    }
+  ]
+}
+</script>
 <style>
   :root {
     color-scheme: dark;
@@ -43,6 +98,17 @@
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   p.lead { font-size: 1.1rem; }
+  .demo {
+    margin: 1.75rem 0 0;
+  }
+  .demo img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .35);
+  }
   pre {
     background: var(--code-bg);
     border: 1px solid var(--border);
@@ -109,6 +175,8 @@
       <a href="#install">Install</a>
       <a href="#usage">Usage</a>
       <a href="#adoption">Adoption</a>
+      <a href="#compare">Compare</a>
+      <a href="#faq">FAQ</a>
       <a href="https://github.com/nikoshell/stay">GitHub</a>
     </nav>
   </header>
@@ -118,6 +186,10 @@
     re-attach from another terminal, and can move an already running process onto
     a new pseudo-terminal and manage it like a session — all from one small CLI.
   </p>
+
+  <figure class="demo">
+    <img src="demo.gif" width="979" height="694" alt="STAY terminal demo: adopt a running process, detach with Ctrl-\, reattach, and replay output">
+  </figure>
 
   <h2 id="features">Features</h2>
   <ul>
@@ -196,6 +268,38 @@ stay adopt $!</code></pre>
     in with <code>prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)</code>. If you do not
     need to preserve the existing process, start it directly in a session:
     <code>stay new myserver myserver</code>.
+  </p>
+
+  <h2 id="compare">How stay compares</h2>
+  <table>
+    <thead><tr><th>Capability</th><th>stay</th><th>tmux / screen</th></tr></thead>
+    <tbody>
+      <tr><td>Detach &amp; re-attach</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Multiple clients per session</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Adopt an already-running process</td><td>Yes (<code>stay adopt &lt;pid&gt;</code>)</td><td>No</td></tr>
+      <tr><td>Config file required</td><td>No</td><td>Optional</td></tr>
+      <tr><td>Runtime dependencies</td><td>libc only</td><td>libc / libevent / ncurses</td></tr>
+      <tr><td>Install size</td><td>Single CLI binary</td><td>Small package</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="faq">FAQ</h2>
+  <h3>How is stay different from tmux or GNU screen?</h3>
+  <p>
+    stay covers the detach/reattach basics, but it can also adopt an
+    already-running process onto a new pseudo-terminal, needs no config file,
+    and has no runtime dependencies beyond libc.
+  </p>
+  <h3>Which platforms does stay support?</h3>
+  <p>stay 0.1.0 targets Linux x86-64 and ships as a <code>.deb</code> package and a Nix flake.</p>
+  <h3>Does stay need a config file or a background service?</h3>
+  <p>No. stay is zero-configuration; each session is a small background process started on demand.</p>
+  <h3>Can stay adopt a process that is already running?</h3>
+  <p>
+    Yes: <code>stay adopt &lt;pid&gt;</code> moves an existing process under a new
+    session using <code>ptrace</code>. On systems with Yama
+    <code>ptrace_scope=1</code>, either relax the sysctl or have the target opt in
+    with <code>prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)</code>.
   </p>
 
   <footer>
