@@ -6,18 +6,21 @@
   outputs = { self, nixpkgs }:
     let
       systems = [ "x86_64-linux" ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
-      packages = forAllSystems (pkgs: {
-        stay = pkgs.callPackage ./nix/package.nix { };
-        default = self.packages.${pkgs.system}.stay;
-      });
+      packages = nixpkgs.lib.genAttrs systems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          stay = pkgs.callPackage ./nix/package.nix { };
+          default = self.packages.${system}.stay;
+        });
 
-      apps = forAllSystems (pkgs: {
+      apps = nixpkgs.lib.genAttrs systems (system: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.system}.stay}/bin/stay";
+          program = "${self.packages.${system}.stay}/bin/stay";
         };
       });
 

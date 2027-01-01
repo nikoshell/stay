@@ -1,10 +1,9 @@
 {
   lib,
-  stdenv,
+  clangStdenv,
   fetchurl,
-  clang,
   autoPatchelfHook,
-  src ? lib.cleanSource ../.,
+  source ? lib.cleanSource ../.,
 }:
 let
   pname = "stay";
@@ -15,11 +14,12 @@ let
     hash = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
   };
 in
-stdenv.mkDerivation {
-  inherit pname version src;
+clangStdenv.mkDerivation {
+  inherit pname version;
+  src = source;
 
-  nativeBuildInputs = [ clang autoPatchelfHook ];
-  buildInputs = [ stdenv.cc.cc.lib ];
+  nativeBuildInputs = [ autoPatchelfHook ];
+  buildInputs = [ clangStdenv.cc.cc.lib ];
 
   dontConfigure = true;
 
@@ -30,7 +30,7 @@ stdenv.mkDerivation {
     autoPatchelf .blood-toolchain
     export HOME="$TMPDIR"
     export XDG_CACHE_HOME="$TMPDIR/.cache"
-    export BLOOD_CC="${clang}/bin/clang"
+    export BLOOD_CC="${clangStdenv.cc}/bin/clang"
     ./.blood-toolchain/blood build -o stay
     runHook postBuild
   '';
