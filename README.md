@@ -11,7 +11,8 @@ Detach without losing your work. Re-attach from anywhere. Adopt processes that a
 [![GitHub last commit](https://img.shields.io/github/last-commit/nikoshell/stay?style=flat-square)](https://github.com/nikoshell/stay/commits)
 [![Built with Blood](https://img.shields.io/badge/built%20with-Blood-ff5c8a?style=flat-square)](https://blood-lang.org/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20x86--64-2496ed?style=flat-square&logo=linux&logoColor=white)](#requirements)
-[![Status](https://img.shields.io/badge/status-alpha-f59e0b?style=flat-square)](#project-status)
+[![Version](https://img.shields.io/badge/version-0.1.0-2496ed?style=flat-square)](https://github.com/nikoshell/stay/releases/tag/0.1.0)
+[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square)](#contributing)
 
 [Features](#features) · [Quick start](#quick-start) · [Usage](#usage) · [How it works](#how-it-works) · [Adoption](#adopting-a-running-process) · [Troubleshooting](#troubleshooting) · [Development](#development)
@@ -48,14 +49,70 @@ handles both **detach/reattach** and **process adoption**, `stay` is for you.
 - [Blood](https://blood-lang.org/) 0.0.30 toolchain
 - Clang 16+ (used by Blood for native builds)
 
-### Install Blood
+### Ubuntu / Debian (APT)
+
+Add the signed APT repository, then install:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl gnupg
+curl -fsSL https://nikoshell.github.io/stay/stay-archive-keyring.asc \
+  | sudo gpg --dearmor -o /usr/share/keyrings/stay-archive-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/stay-archive-keyring.gpg] https://nikoshell.github.io/stay stable main" \
+  | sudo tee /etc/apt/sources.list.d/stay.list
+sudo apt-get update
+sudo apt-get install stay
+```
+
+Or install the `.deb` attached to a release directly:
+
+```sh
+curl -fLO https://github.com/nikoshell/stay/releases/download/0.1.0/stay_0.1.0_amd64.deb
+sudo apt-get install ./stay_0.1.0_amd64.deb
+```
+
+The prebuilt package targets Ubuntu 24.04+ (`amd64`).
+
+### NixOS
+
+Run or enter the package directly from the flake:
+
+```sh
+nix run github:nikoshell/stay
+nix shell github:nikoshell/stay
+```
+
+To make plain `nix-shell -p stay` work on a channel-based NixOS before the
+package is merged into nixpkgs, add the overlay:
+
+```nix
+# ~/.config/nixpkgs/overlays/stay.nix
+final: prev:
+let
+  src = builtins.fetchTarball "https://github.com/nikoshell/stay/archive/refs/tags/0.1.0.tar.gz";
+in {
+  stay = final.callPackage (src + "/nix/package.nix") { };
+}
+```
+
+Then:
+
+```sh
+nix-shell -p stay
+```
+
+Once `stay` is in nixpkgs, `nix-shell -p stay` works without any overlay.
+
+### Build from source
+
+Install Blood:
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-### Build `stay`
+Build `stay`:
 
 ```sh
 git clone https://github.com/nikoshell/stay.git
@@ -284,9 +341,9 @@ TUI before detaching, or start a fresh session.
 
 ## Project status
 
-`stay` is early alpha software focused on Linux x86-64. The core session,
-attach/detach, multi-client, resize, replay, and process-adoption paths are
-implemented and covered by unit and end-to-end tests.
+`stay` 0.1.0 is focused on Linux x86-64. The core session, attach/detach,
+multi-client, resize, replay, and process-adoption paths are implemented and
+covered by unit and end-to-end tests.
 
 Current limitations:
 
@@ -308,6 +365,21 @@ blood build -o stay         # build binary
 python3 tests/e2e.py ./stay # end-to-end tests
 ```
 
+### Packaging and releases
+
+Pushing a version tag such as `0.1.0` runs the release workflow, which:
+
+1. Runs `blood check`, `blood test`, `blood lint`, builds `stay`, and runs the e2e suite.
+2. Builds `dist/stay_<version>_amd64.deb`.
+3. Attaches the `.deb` to the GitHub release.
+4. Publishes a signed APT repository to the `gh-pages` branch when GPG secrets are configured.
+
+To enable the APT repository once:
+
+1. Generate an archive signing key with `gpg --full-generate-key`.
+2. Add repository secrets `APT_GPG_PRIVATE_KEY` (base64 of the ASCII-armored private key) and `APT_GPG_PASSPHRASE`.
+3. In repository settings, enable **GitHub Pages** from the `gh-pages` branch.
+
 ### Project layout
 
 | Path | Purpose |
@@ -321,6 +393,9 @@ python3 tests/e2e.py ./stay # end-to-end tests
 | `ffi.blood` | libc bindings and syscall constants |
 | `tests.blood` | Blood unit tests |
 | `tests/e2e.py` | End-to-end integration tests |
+| `flake.nix`, `nix/` | Nix flake, package derivation, and overlay |
+| `scripts/build-deb.sh` | Build an `amd64` `.deb` package |
+| `.github/workflows/release.yml` | CI tests, release assets, and APT repository publishing |
 
 ### Contributing
 
@@ -334,6 +409,10 @@ Issues and pull requests are welcome.
 5. Open a pull request with a clear description and verification output.
 
 If `stay` is useful to you, a star on GitHub helps others find it.
+
+## License
+
+MIT © 2026 nikoshell. See [LICENSE](LICENSE).
 
 ---
 

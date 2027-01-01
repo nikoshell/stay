@@ -1,0 +1,113 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+      - 'v*.*.*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang python3
+
+      - name: Install Blood 0.0.30
+        run: |
+          curl -fsSL -o /tmp/blood.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/blood
+          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          echo "/tmp/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test, and build
+        run: |
+          blood check
+          blood test
+          blood lint
+          blood build -o stay
+          python3 tests/e2e.py ./stay
+
+      - name: Build .deb
+        run: ./scripts/build-deb.sh ./stay
+
+      - name: Upload .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stay-deb
+          path: dist/*.deb
+
+      - name: Attach .deb to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          tag="${GITHUB_REF#refs/tags/}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "stay $tag" --generate-notes
+          fi
+          gh release upload "$tag" dist/*.deb --clobber
+
+  publish-apt:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+      APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download .deb
+        uses: actions/download-artifact@v4
+        with:
+          name: stay-deb
+          path: dist
+
+      - name: Build signed APT repository
+        if: env.APT_GPG_PRIVATE_KEY != ''
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+          mkdir -p public/pool/main/s/stay public/dists/stable/main/binary-amd64
+          cp dist/*.deb public/pool/main/s/stay/
+          cd public
+          dpkg-scanpackages --multiversion pool /dev/null > dists/stable/main/binary-amd64/Packages
+          gzip -9c dists/stable/main/binary-amd64/Packages > dists/stable/main/binary-amd64/Packages.gz
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=stay \
+            -o APT::FTPArchive::Release::Label=stay \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o APT::FTPArchive::Release::Architectures=amd64 \
+            -o APT::FTPArchive::Release::Components=main \
+            release dists/stable > dists/stable/Release
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | base64 -d | gpg --batch --import
+          printf '%s' "$APT_GPG_PASSPHRASE" > /tmp/apt-pass
+          chmod 600 /tmp/apt-pass
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file /tmp/apt-pass \
+            --clearsign -o dists/stable/InRelease dists/stable/Release
+          gpg --batch --yes --pinentry-mode loopback --passphrase-file /tmp/apt-pass \
+            --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+          rm -f /tmp/apt-pass
+          gpg --batch --yes --armor --export > stay-archive-keyring.asc
+
+      - name: Publish APT repository to gh-pages
+        if: env.APT_GPG_PRIVATE_KEY != ''
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./public
