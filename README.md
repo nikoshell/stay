@@ -6,6 +6,7 @@
 
 Detach without losing your work. Re-attach from anywhere. Adopt processes that are already running.
 
+[![CI](https://github.com/nikoshell/stay/actions/workflows/ci.yml/badge.svg)](https://github.com/nikoshell/stay/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/nikoshell/stay?style=flat-square&logo=github)](https://github.com/nikoshell/stay/stargazers)
 [![GitHub issues](https://img.shields.io/github/issues/nikoshell/stay?style=flat-square)](https://github.com/nikoshell/stay/issues)
 [![GitHub last commit](https://img.shields.io/github/last-commit/nikoshell/stay?style=flat-square)](https://github.com/nikoshell/stay/commits)
