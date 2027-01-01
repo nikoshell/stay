@@ -1,0 +1,17 @@
+# Presentation shell helpers for the STAY demo recording.
+export PS1='\[\e[1;32m\]stay\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]$ '
+title() {
+  printf '\033[2J\033[H\n\033[1;32mSTAY\033[0m  \033[2m%s\033[0m\n\n' "$1"
+}
+outro() {
+  printf '\033[2J\033[H\n'
+  printf '  \033[1;32mSTAY\033[0m\n\n'
+  printf '  \033[1mDetach. Reattach. Adopt.\033[0m\n\n'
+  printf '  Persistent terminal sessions for Linux.\n\n'
+  printf '  \033[2mUbuntu / Debian\033[0m\n'
+  printf '  curl -fLO https://github.com/nikoshell/stay/releases/download/0.1.0/stay_0.1.0_amd64.deb\n'
+  printf '  sudo apt-get install ./stay_0.1.0_amd64.deb\n\n'
+  printf '  \033[2mNix\033[0m\n'
+  printf '  nix run github:nikoshell/stay\n\n'
+  printf '  \033[1;32mhttps://github.com/nikoshell/stay\033[0m\n\n'
+}
