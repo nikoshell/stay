@@ -1,0 +1,42 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Fri, 01 Jan 2027 11:44:36 +0000
+Label: stay
+Origin: stay
+Suite: stable
+MD5Sum:
+ 20db2cef0152dc25b16e8bfe180849a1              132 Release
+ 1e483e046512c656519f55ebb93e61bd              753 main/binary-amd64/Packages
+ b123f1551d587335ded9979454a9eb16              519 main/binary-amd64/Packages.gz
+SHA1:
+ 775f684e590f0cb7d28f32a76052ef054abc8e66              132 Release
+ ec66bfcf48f49dd905cb2bd62c2bbbb29014c53d              753 main/binary-amd64/Packages
+ a1acea82cddc59662e16e76a9848807a8c57ef8c              519 main/binary-amd64/Packages.gz
+SHA256:
+ 99b96bdb27b4c23e36d7574f2fd31bfe65b19d9201f45da4b3ff65a146da7916              132 Release
+ 91674f0d3359ade8e33c4b0c029ab5ca8e3e968bf31a1a120f0470c472c2f5ef              753 main/binary-amd64/Packages
+ 33f8a3dcb422e5a45913b22c95488255be206feb7a69521bf9772ee826f8d0f5              519 main/binary-amd64/Packages.gz
+SHA512:
+ 388951b40f370291698f7e385ef4007c55bbb577695ee37c58adb4e10f7d28defb3f5f384a9b1e3157a2c1b6822d81f0b405a03d6c989e875f1a6505fb43ff76              132 Release
+ 7de6c01fc82bb4384b8b02493e9a043880544b68ac0b9f258eaf00ad57d4ba252564c7be4ebc617036836f59347c2ac1550cb6f0b91a820ef127de57dd7958af              753 main/binary-amd64/Packages
+ da993692a8421b729c0c7155fbc4370ef25687de9b655bffcee9cb0d00f7fe40ec0dc4165ee467acc3f0011de79fb89c451252c548cbdcaca8d3f204118a1692              519 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEkFrGZvfPnnXGhskW77DorLJ/bE8FAms3kaQACgkQ77DorLJ/
+bE96QA//e4zJx2rbcGZKO83UVwIpNMSIo+c2G3hqmviWARKe9L77gPYC64HmlKB3
+kLxxFBd0iNM1ehTZwCcy2QEScq21L2ff7vUaZ3xGid0ykRh06Mu4naReALqwi5o5
+OKRERgkRZV0WS/jKOkNRNYYhGlvembu4S4J6MmwT9QBRp7fXpBpz5jtd/pDp/j09
+2B3yrB+b+h4e1GqP10/5GjnKOeWTF4TT0+6qmuS441J4eSQMq1a/UkXdjhRZxbqc
+Jt2oI6eiiApLe3grK7fCsl8LYnd5/TPaTMon1CqWXB1hWbibVlX3EbqJSWcuxkd5
+CqZzd/wNjdJWuVZYthZMySS9BpDV+bzy8pc/fOhVejTk+RtnI3HgwD2dWcn0ZeZ7
+e1WOpEa9up8FXl+PrjcA4GRFCzCGbTCEYVVxVPCL7WYJDvx60GfYEsQmSRlQBvHg
+btiPwMMn48BOwLv1f+00raL2LuiK0mFlqMzIKVPYLqawCY4iq6xeMtp2vCTLAK14
+IiwU3CljU5zNlNZ8kGEaKNbqXKlfb8lZoLda901OFd42N0SHXO7Vyctcut3XC0CP
+QV39JEVnQe8jah59hGSAPTOBFRb8zsSrd0fajZtJ2dcD79sAIjbJ/BuhnWVacHu5
+z3JFNaPfMcj08TGJeG2ADvxWZF+O7VuoQK8jviVlU+T0K9vKdRs=
+=vV12
+-----END PGP SIGNATURE-----

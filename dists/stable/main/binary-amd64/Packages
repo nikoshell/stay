@@ -1,0 +1,19 @@
+Package: stay
+Version: 0.1.0
+Architecture: amd64
+Maintainer: nikoshell <nikoshell@users.noreply.github.com>
+Installed-Size: 296
+Depends: libc6 (>= 2.39)
+Filename: pool/main/s/stay/stay_0.1.0_amd64.deb
+Size: 126362
+MD5sum: a52d7321ad460802395b4c797e52a118
+SHA1: 6317874d5af0b47ff2ba8db280d875d42f3d06d1
+SHA256: fc527a9b82f20b284e59cc493e66b5e5d1955204e3d781a6e0a1be7decadcd00
+Section: utils
+Priority: optional
+Homepage: https://github.com/nikoshell/stay
+Description: persistent terminal sessions with attach/detach and process adoption
+ stay keeps terminal programs alive after disconnect, supports attaching from
+ multiple terminals, replays recent output, forwards terminal resizes, and can
+ move a running Linux process under a session using ptrace.
+
