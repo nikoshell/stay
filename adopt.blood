@@ -1,0 +1,602 @@
+namespace stay
+
+pub struct Target {
+    pid: i32
+    status: i32
+    state: u8
+    forked_pid: i32
+    regs: UserRegs
+    saved_syscall: u64
+}
+
+pub const ST_DETACHED: u8 = 0u8
+pub const ST_AT_SYSCALL: u8 = 1u8
+pub const ST_AFTER_SYSCALL: u8 = 2u8
+pub const ST_STOPPED: u8 = 3u8
+pub const ST_EXITED: u8 = 4u8
+
+pub fn zero_regs() -> UserRegs {
+    UserRegs {
+        r15: 0u64, r14: 0u64, r13: 0u64, r12: 0u64,
+        rbp: 0u64, rbx: 0u64, r11: 0u64, r10: 0u64,
+        r9: 0u64, r8: 0u64, rax: 0u64, rcx: 0u64,
+        rdx: 0u64, rsi: 0u64, rdi: 0u64, orig_rax: 0u64,
+        rip: 0u64, cs: 0u64, eflags: 0u64, rsp: 0u64,
+        ss: 0u64, fs_base: 0u64, gs_base: 0u64,
+        ds: 0u64, es: 0u64, fs: 0u64, gs: 0u64,
+    }
+}
+
+pub fn new_target(pid: i32) -> Target {
+    Target {
+        pid,
+        status: 0i32,
+        state: ST_DETACHED,
+        forked_pid: 0i32,
+        regs: zero_regs(),
+        saved_syscall: 0u64,
+    }
+}
+
+pub fn traced_wait(mut t: Target) -> bool needs { Sys } {
+    let status: i32 = 0i32
+    let w: i32 = Sys.waitpid(t.pid, mut status, 0i32)
+    if w < 0i32 {
+        t.state = ST_EXITED
+        return false
+    }
+    t.status = status
+    let low: i32 = status & 0x7fi32
+    if low == 0x7fi32 {
+        let sig: i32 = (status >> 8i32) & 0xffi32
+        if (sig & 0x80i32) != 0i32 {
+            if t.state == ST_AT_SYSCALL {
+                t.state = ST_AFTER_SYSCALL
+            } else {
+                t.state = ST_AT_SYSCALL
+            }
+        } else {
+            let event: i32 = (status >> 16i32) & 0xffffi32
+            if sig == 5i32 && event == 1i32 {
+                let fp: u64 = 0u64
+                let _ = Sys.ptrace_out(PTRACE_GETEVENTMSG, t.pid, 0u64, mut fp)
+                t.forked_pid = fp.to_i32()
+            }
+            if t.state != ST_AT_SYSCALL {
+                t.state = ST_STOPPED
+            }
+        }
+        true
+    } else {
+        t.state = ST_EXITED
+        false
+    }
+}
+
+pub fn advance_at(mut t: Target) -> bool needs { Sys } {
+    let guard: u64 = 0u64
+    while t.state != ST_AT_SYSCALL {
+        if t.state == ST_EXITED {
+            return false
+        }
+        if guard > 20000u64 {
+            return false
+        }
+        guard += 1u64
+        let r: i64 = Sys.ptrace(PTRACE_SYSCALL, t.pid, 0u64, 0u64)
+        if r < 0i64 {
+            return false
+        }
+        if !traced_wait(mut t) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn advance_after(mut t: Target) -> bool needs { Sys } {
+    let guard: u64 = 0u64
+    while t.state != ST_AFTER_SYSCALL {
+        if t.state == ST_EXITED {
+            return false
+        }
+        if guard > 20000u64 {
+            return false
+        }
+        guard += 1u64
+        let r: i64 = Sys.ptrace(PTRACE_SYSCALL, t.pid, 0u64, 0u64)
+        if r < 0i64 {
+            return false
+        }
+        if !traced_wait(mut t) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn sys_failed(rv: u64) -> bool {
+    rv >= SYS_ERROR_LIMIT
+}
+
+pub fn remote_syscall(
+    mut t: Target,
+    nr: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+) -> Option<u64> needs { Sys } {
+    if !advance_at(mut t) {
+        return .None
+    }
+    if Sys.ptrace(PTRACE_POKEUSER, t.pid, REG_ORIG_RAX_OFFSET, nr) < 0i64 {
+        return .None
+    }
+    let regs: UserRegs = zero_regs()
+    if Sys.ptrace_regs(PTRACE_GETREGS, t.pid, 0u64, mut regs) < 0i64 {
+        return .None
+    }
+    regs.rdi = a0
+    regs.rsi = a1
+    regs.rdx = a2
+    regs.r10 = a3
+    regs.r8 = a4
+    regs.r9 = a5
+    if Sys.ptrace_regs(PTRACE_SETREGS, t.pid, 0u64, mut regs) < 0i64 {
+        return .None
+    }
+    if !advance_after(mut t) {
+        return .None
+    }
+    let out: UserRegs = zero_regs()
+    if Sys.ptrace_regs(PTRACE_GETREGS, t.pid, 0u64, mut out) < 0i64 {
+        return .None
+    }
+    let rv: u64 = out.rax
+    out.rip = t.regs.rip
+    if Sys.ptrace_regs(PTRACE_SETREGS, t.pid, 0u64, mut out) < 0i64 {
+        return .None
+    }
+    .Some(rv)
+}
+
+pub fn save_target_regs(mut t: Target) -> bool needs { Sys } {
+    if !advance_at(mut t) {
+        return false
+    }
+    let regs: UserRegs = zero_regs()
+    if Sys.ptrace_regs(PTRACE_GETREGS, t.pid, 0u64, mut regs) < 0i64 {
+        return false
+    }
+    if regs.cs == 0x23u64 {
+        return false
+    }
+    regs.rip = regs.rip - 2u64
+    regs.rax = regs.orig_rax
+    t.saved_syscall = regs.orig_rax
+    t.regs = regs
+    true
+}
+
+pub fn mem_write(mut t: Target, addr: u64, bytes: [u8]) -> bool needs { Sys } {
+    let n: u64 = bytes.len()
+    let off: u64 = 0u64
+    while off + 8u64 <= n {
+        let w: u64 = 0u64
+        for i: u64 in 0..8u64 {
+            let b: u64 = bytes[off + i].to_u64()
+            w = w | (b << (i * 8u64))
+        }
+        if Sys.ptrace(PTRACE_POKEDATA, t.pid, addr + off, w) < 0i64 {
+            return false
+        }
+        off += 8u64
+    }
+    if off < n {
+        let peek: i64 = Sys.ptrace(PTRACE_PEEKDATA, t.pid, addr + off, 0u64)
+        let base: u64 = peek.to_u64()
+        let w: u64 = base
+        let rem: u64 = n - off
+        for i: u64 in 0..rem {
+            let b: u64 = bytes[off + i].to_u64()
+            let shift: u64 = i * 8u64
+            let mask: u64 = 255u64 << shift
+            w = (w & ~mask) | (b << shift)
+        }
+        if Sys.ptrace(PTRACE_POKEDATA, t.pid, addr + off, w) < 0i64 {
+            return false
+        }
+    }
+    true
+}
+
+pub fn abort_target(mut t: Target) needs { Sys } {
+    if t.pid > 0i32 && t.state != ST_EXITED && t.state != ST_DETACHED {
+        let _ = Sys.ptrace_regs(PTRACE_SETREGS, t.pid, 0u64, mut t.regs)
+        let _ = Sys.ptrace(PTRACE_DETACH, t.pid, 0u64, 0u64)
+        t.state = ST_DETACHED
+        let _ = Sys.kill(t.pid, SIGCONT)
+    }
+}
+
+pub fn setsid_with_helper(mut t: Target) -> bool needs { Sys, std.os.Libc } {
+    let forked = remote_syscall(mut t, SYS_FORK, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    if forked is .None {
+        return false
+    }
+    let rv: u64 = forked ?? 0u64
+    if sys_failed(rv) || rv == 0u64 {
+        return false
+    }
+    let fpid: i32 = if t.forked_pid > 0i32 { t.forked_pid } else { rv.to_i32() }
+    let f: Target = new_target(fpid)
+    let _ = Sys.kill(f.pid, SIGCONT)
+    if !traced_wait(mut f) {
+        return false
+    }
+    if Sys.ptrace(PTRACE_SETOPTIONS, f.pid, 0u64, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK) < 0i64 {
+        let _ = Sys.kill(f.pid, SIGKILL)
+        return false
+    }
+    if Sys.ptrace_regs(PTRACE_SETREGS, f.pid, 0u64, mut t.regs) < 0i64 {
+        let _ = Sys.kill(f.pid, SIGKILL)
+        return false
+    }
+    f.state = ST_AFTER_SYSCALL
+    f.regs = t.regs.clone()
+    let spg = remote_syscall(mut f, SYS_SETPGID, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let spg_ok: bool = if spg is .Some(v) { !sys_failed(v) } else { false }
+    if !spg_ok {
+        let _ = Sys.kill(f.pid, SIGKILL)
+        return false
+    }
+
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.os.list_dir("/proc")?
+    } catch {
+        std.os.Errno { .. } => {
+            let _ = Sys.kill(f.pid, SIGKILL)
+            return false
+        },
+    }
+    for e in entries {
+        let maybe_pid: Option<u64> = try {
+            Option.Some(std.num.parse_u64(e.name)?)
+        } catch {
+            std.Malformed { .. } => Option.None,
+            std.Overflow { .. } => Option.None,
+        }
+        if maybe_pid is .Some(v) {
+            let opid: i32 = v.to_i32()
+            if Sys.getpgid(opid) == t.pid {
+                let _ = remote_syscall(
+                    mut t,
+                    SYS_SETPGID,
+                    v,
+                    f.pid.to_u64(),
+                    0u64, 0u64, 0u64, 0u64,
+                )
+            }
+        }
+    }
+
+    let sidrv = remote_syscall(mut t, SYS_SETSID, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let sid_ok: bool = if sidrv is .Some(v) { !sys_failed(v) } else { false }
+
+    let _ = Sys.kill(f.pid, SIGKILL)
+    let _ = Sys.ptrace(PTRACE_DETACH, f.pid, 0u64, 0u64)
+    let _ = remote_syscall(
+        mut t,
+        SYS_WAIT4,
+        f.pid.to_u64(),
+        0u64,
+        1u64,
+        0u64, 0u64, 0u64,
+    )
+    f.state = ST_DETACHED
+    sid_ok
+}
+
+pub fn cstr_to_str(buf: [u8]) -> Option<str> {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    if n == 0u64 {
+        return .None
+    }
+    let slice: [u8] = buf[0..n]
+    let res: Option<str> = try {
+        Option.Some(std.text.from_utf8_slice(slice)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+    }
+    res
+}
+
+pub fn close_raw(fd: i32) needs { Sys } {
+    let _ = Sys.close(fd)
+}
+
+pub fn copy_termios_to_slave(pid: i32, slave_path: str) needs { Sys, std.os.Libc } {
+    let target_fd_path: str = "/proc/${pid}/fd/0"
+    let source: i32 = try {
+        let fd = std.os.open(target_fd_path, O_RDONLY, 0u32)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            return
+        },
+    }
+    let tio: Termios = Termios {
+        iflag: 0u32, oflag: 0u32, cflag: 0u32, lflag: 0u32,
+        line: 0u8, cc: [0u8; 32], ispeed: 0u32, ospeed: 0u32,
+    }
+    let got: i32 = Sys.tcgetattr(source, mut tio)
+    let _ = Sys.close(source)
+    if got != 0i32 {
+        return
+    }
+    let dst: i32 = try {
+        let fd = std.os.open(slave_path, O_RDONLY | O_NOCTTY, 0u32)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            return
+        },
+    }
+    let _ = Sys.tcsetattr(dst, TCSANOW, tio)
+    let _ = Sys.close(dst)
+}
+
+pub fn yama_scope() -> str needs { std.sys.Fs } {
+    let text: str = try {
+        std.sys.Fs.read_text("/proc/sys/kernel/yama/ptrace_scope")?
+    } catch {
+        std.sys.IoError { .. } => "unknown",
+        std.Malformed { .. } => "unknown",
+    }
+    let t: str = text.trim()
+    t.clone()
+}
+
+pub fn make_adopted_pty(
+    pid: i32,
+    rows: u16,
+    cols: u16,
+) -> Result<i32, str> needs { Sys, std.os.Libc, std.sys.Fs } {
+    if pid <= 1i32 {
+        return .Err("invalid pid")
+    }
+    let stat = read_proc_stat(pid)
+    if stat is .None {
+        return .Err("no such process")
+    }
+    let st: (u8, i32, i32) = stat ?? (0u8, 0i32, 0i32)
+    let state0: u8 = st.0
+    let pgrp: i32 = st.1
+    let session_id: i32 = st.2
+    let was_stopped: bool = state0 == 84u8
+    let _ = state0
+
+    let maybe_entries: Option<Vec<std.sys.DirEntry>> = try {
+        Option.Some(std.os.list_dir("/proc")?)
+    } catch {
+        std.os.Errno { .. } => Option.None,
+    }
+    if maybe_entries is .Some(entries) {
+        for e in entries {
+            let maybe_pid: Option<u64> = try {
+                Option.Some(std.num.parse_u64(e.name)?)
+            } catch {
+                std.Malformed { .. } => Option.None,
+                std.Overflow { .. } => Option.None,
+            }
+            if maybe_pid is .Some(v) {
+                let opid: i32 = v.to_i32()
+                if opid != pid && Sys.getpgid(opid) == pgrp {
+                    return .Err("target shares its process group with another process")
+                }
+            }
+        }
+    }
+
+    let master: i32 = Sys.posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+    if master < 0i32 {
+        return .Err("cannot open /dev/ptmx")
+    }
+    if Sys.grantpt(master) != 0i32 || Sys.unlockpt(master) != 0i32 {
+        close_raw(master)
+        return .Err("cannot initialize pty")
+    }
+    let sbuf: [u8; 128] = [0u8; 128]
+    if Sys.ptsname_r(master, mut sbuf, 128u64) != 0i32 {
+        close_raw(master)
+        return .Err("cannot resolve pty slave")
+    }
+    let maybe_slave = cstr_to_str(sbuf)
+    if maybe_slave is .None {
+        close_raw(master)
+        return .Err("invalid pty slave path")
+    }
+    let slave_path: str = maybe_slave ?? ""
+    set_winsize(master, rows, cols)
+    copy_termios_to_slave(pid, slave_path)
+
+    let _ = Sys.kill(pid, SIGTSTP)
+    wait_for_stop(pid)
+
+    if Sys.ptrace(PTRACE_ATTACH, pid, 0u64, 0u64) < 0i64 {
+        if !was_stopped {
+            let _ = Sys.kill(pid, SIGCONT)
+        }
+        close_raw(master)
+        let scope: str = yama_scope()
+        return .Err("ptrace attach denied (yama ptrace_scope=${scope}).\n  Fix: sudo sysctl kernel.yama.ptrace_scope=0 (or: echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope)\n  Without root: the target must opt in with prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY),\n  or start it directly under stay instead: stay new <name> <command>.")
+    }
+    let _ = Sys.kill(pid, SIGCONT)
+    let t: Target = new_target(pid)
+    if !traced_wait(mut t) {
+        let _ = Sys.ptrace(PTRACE_DETACH, pid, 0u64, 0u64)
+        let _ = Sys.kill(pid, SIGCONT)
+        close_raw(master)
+        return .Err("target exited during attach")
+    }
+    if Sys.ptrace(PTRACE_SETOPTIONS, pid, 0u64, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK) < 0i64 {
+        let _ = Sys.ptrace(PTRACE_DETACH, pid, 0u64, 0u64)
+        let _ = Sys.kill(pid, SIGCONT)
+        close_raw(master)
+        return .Err("cannot set ptrace options")
+    }
+    if !save_target_regs(mut t) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot stop target at a syscall boundary")
+    }
+
+    let mmap_rv = remote_syscall(
+        mut t,
+        SYS_MMAP,
+        0u64,
+        4096u64,
+        3u64,
+        34u64,
+        18446744073709551615u64,
+        0u64,
+    )
+    if mmap_rv is .None {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("mmap scratch page failed")
+    }
+    let scratch: u64 = mmap_rv ?? 0u64
+    if scratch == 0u64 || scratch >= SYS_ERROR_LIMIT {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("mmap scratch page failed")
+    }
+
+    let path_bytes: Vec<u8> = std.bytes.of_str(slave_path)
+    path_bytes.push_byte(0u8)
+    if !mem_write(mut t, scratch, path_bytes.view_of()) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot write pty path into target")
+    }
+
+    let open_rv = remote_syscall(
+        mut t,
+        SYS_OPENAT,
+        AT_FDCWD_U64,
+        scratch,
+        (O_RDWR | O_NOCTTY).to_u64(),
+        0u64, 0u64, 0u64,
+    )
+    if open_rv is .None {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("openat in target failed")
+    }
+    let child_fd_rv: u64 = open_rv ?? 0u64
+    if sys_failed(child_fd_rv) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot open pty slave in target")
+    }
+    let child_fd: i32 = child_fd_rv.to_i32()
+
+    let sigact: [u8; 32] = [0u8; 32]
+    sigact[0] = 1u8
+    if !mem_write(mut t, scratch, sigact) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot write sigaction into target")
+    }
+    let sig_rv = remote_syscall(
+        mut t,
+        SYS_RT_SIGACTION,
+        1u64,
+        scratch,
+        0u64,
+        8u64,
+        0u64, 0u64,
+    )
+    if sig_rv is .None || sys_failed(sig_rv ?? 0u64) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot ignore SIGHUP in target")
+    }
+
+    if session_id == pid {
+        let _ = remote_syscall(
+            mut t,
+            SYS_IOCTL,
+            0u64,
+            TIOCNOTTY,
+            0u64, 0u64, 0u64, 0u64,
+        )
+    } else {
+        let sid_rv = remote_syscall(
+            mut t,
+            SYS_SETSID,
+            0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        )
+        let direct_ok: bool = if sid_rv is .Some(v) { !sys_failed(v) } else { false }
+        if !direct_ok {
+            if !setsid_with_helper(mut t) {
+                abort_target(mut t)
+                close_raw(master)
+                return .Err("setsid in target failed")
+            }
+        }
+    }
+
+    let ctty_rv = remote_syscall(
+        mut t,
+        SYS_IOCTL,
+        child_fd.to_u64(),
+        TIOCSCTTY,
+        1u64, 0u64, 0u64, 0u64,
+    )
+    if ctty_rv is .None || sys_failed(ctty_rv ?? 0u64) {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("TIOCSCTTY failed")
+    }
+
+    for fd_i: i32 in 0..3i32 {
+        if child_fd != fd_i {
+            let dup_rv = remote_syscall(
+                mut t,
+                SYS_DUP2,
+                child_fd.to_u64(),
+                fd_i.to_u64(),
+                0u64, 0u64, 0u64, 0u64,
+            )
+            if dup_rv is .None || sys_failed(dup_rv ?? 0u64) {
+                abort_target(mut t)
+                close_raw(master)
+                return .Err("dup2 onto standard descriptors failed")
+            }
+        }
+    }
+
+    let _ = remote_syscall(mut t, SYS_CLOSE, child_fd.to_u64(), 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = remote_syscall(mut t, SYS_MUNMAP, scratch, 4096u64, 0u64, 0u64, 0u64, 0u64)
+
+    if Sys.ptrace_regs(PTRACE_SETREGS, pid, 0u64, mut t.regs) < 0i64 {
+        abort_target(mut t)
+        close_raw(master)
+        return .Err("cannot restore target registers")
+    }
+    let _ = Sys.ptrace(PTRACE_DETACH, pid, 0u64, 0u64)
+    t.state = ST_DETACHED
+    let _ = Sys.kill(pid, SIGSTOP)
+    wait_for_stop(pid)
+    let _ = Sys.kill(pid, SIGWINCH)
+    let _ = Sys.kill(pid, SIGCONT)
+    .Ok(master)
+}

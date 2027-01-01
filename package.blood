@@ -1,0 +1,14 @@
+Package {
+    name: "stay"
+    version: "0.1.0"
+    entry: "stay.main"
+    deps: []
+    ffi: Ffi {
+        symbols: [
+            "fork", "setsid", "getpid", "getppid", "getpgid", "close", "dup2",
+            "read", "write", "poll", "accept", "kill", "waitpid", "signal", "usleep",
+            "tcgetattr", "tcsetattr", "cfmakeraw", "isatty", "ioctl",
+            "posix_openpt", "grantpt", "unlockpt", "ptsname_r", "ptrace", "open", "execvp", "setenv", "_exit", "chmod", "getuid",
+        ]
+    }
+}

@@ -1,0 +1,154 @@
+namespace stay
+
+@repr(C) @derive(Copy)
+pub struct Termios {
+    iflag: u32
+    oflag: u32
+    cflag: u32
+    lflag: u32
+    line: u8
+    cc: [u8; 32]
+    ispeed: u32
+    ospeed: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct WinSize {
+    rows: u16
+    cols: u16
+    xpixel: u16
+    ypixel: u16
+}
+
+@repr(C) @derive(Copy)
+pub struct PollFd {
+    fd: i32
+    events: i16
+    revents: i16
+}
+
+@repr(C)
+pub struct UserRegs {
+    r15: u64
+    r14: u64
+    r13: u64
+    r12: u64
+    rbp: u64
+    rbx: u64
+    r11: u64
+    r10: u64
+    r9: u64
+    r8: u64
+    rax: u64
+    rcx: u64
+    rdx: u64
+    rsi: u64
+    rdi: u64
+    orig_rax: u64
+    rip: u64
+    cs: u64
+    eflags: u64
+    rsp: u64
+    ss: u64
+    fs_base: u64
+    gs_base: u64
+    ds: u64
+    es: u64
+    fs: u64
+    gs: u64
+}
+
+pub extern service Sys {
+    fn fork() -> i32 = "fork"
+    fn setsid() -> i32 = "setsid"
+    fn getpid() -> i32 = "getpid"
+    fn getppid() -> i32 = "getppid"
+    fn getpgid(pid: i32) -> i32 = "getpgid"
+    fn close(fd: i32) -> i32 = "close"
+    fn dup2(old: i32, new: i32) -> i32 = "dup2"
+    fn read(fd: i32, @ptr mut buf: [u8], n: u64) -> i64 = "read"
+    fn write(fd: i32, @ptr buf: [u8], n: u64) -> i64 = "write"
+    fn poll(@ptr fds: [PollFd], nfds: u64, timeout: i32) -> i32 = "poll"
+    fn accept(fd: i32, addr: Option<std.ffi.MutPtr<u8>>, len: Option<std.ffi.MutPtr<u32>>) -> i32 = "accept"
+    fn kill(pid: i32, sig: i32) -> i32 = "kill"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 = "waitpid"
+    fn signal(sig: i32, handler: u64) -> u64 = "signal"
+    fn usleep(usec: u32) -> i32 = "usleep"
+    fn tcgetattr(fd: i32, mut tio: Termios) -> i32 = "tcgetattr"
+    fn tcsetattr(fd: i32, action: i32, tio: Termios) -> i32 = "tcsetattr"
+    fn cfmakeraw(mut tio: Termios) = "cfmakeraw"
+    fn isatty(fd: i32) -> i32 = "isatty"
+    fn ioctl_ws_out(fd: i32, req: u64, mut ws: WinSize) -> i32 = "ioctl"
+    fn ioctl_ws_in(fd: i32, req: u64, ws: WinSize) -> i32 = "ioctl"
+    fn ioctl_int(fd: i32, req: u64, arg: i64) -> i32 = "ioctl"
+    fn posix_openpt(flags: i32) -> i32 = "posix_openpt"
+    fn grantpt(fd: i32) -> i32 = "grantpt"
+    fn unlockpt(fd: i32) -> i32 = "unlockpt"
+    fn ptsname_r(fd: i32, @ptr mut buf: [u8], len: u64) -> i32 = "ptsname_r"
+    fn ptrace(req: i64, pid: i32, addr: u64, data: u64) -> i64 = "ptrace"
+    fn ptrace_regs(req: i64, pid: i32, addr: u64, mut regs: UserRegs) -> i64 = "ptrace"
+    fn ptrace_out(req: i64, pid: i32, addr: u64, mut val: u64) -> i64 = "ptrace"
+    fn open_ptr(path: u64, flags: i32, mode: u32) -> i32 = "open"
+    fn execvp_ptr(path: u64, @ptr argv: [u64]) -> i32 = "execvp"
+    fn setenv_ptr(name: u64, value: u64, overwrite: i32) -> i32 = "setenv"
+    fn exit_now(code: i32) = "_exit"
+    fn chmod_ptr(path: u64, mode: u32) -> i32 = "chmod"
+    fn getuid() -> u32 = "getuid"
+}
+
+pub const AT_FDCWD: i64 = -100i64
+pub const AT_FDCWD_U64: u64 = 18446744073709551516u64
+pub const O_RDONLY: i32 = 0i32
+pub const O_RDWR: i32 = 2i32
+pub const O_NOCTTY: i32 = 256i32
+pub const O_CLOEXEC: i32 = 524288i32
+pub const O_NONBLOCK: i32 = 2048i32
+pub const POLLIN: i16 = 1i16
+pub const POLLHUP: i16 = 16i16
+pub const POLLERR: i16 = 8i16
+pub const POLLNVAL: i16 = 32i16
+pub const TCSANOW: i32 = 0i32
+pub const TCSAFLUSH: i32 = 2i32
+pub const TIOCGWINSZ: u64 = 0x5413u64
+pub const TIOCSWINSZ: u64 = 0x5414u64
+pub const TIOCSCTTY: u64 = 0x540eu64
+pub const TIOCNOTTY: u64 = 0x5422u64
+pub const SIGPIPE: i32 = 13i32
+pub const SIGCONT: i32 = 18i32
+pub const SIGHUP: i32 = 1i32
+pub const SIGKILL: i32 = 9i32
+pub const SIGTERM: i32 = 15i32
+pub const SIGSTOP: i32 = 19i32
+pub const SIGTSTP: i32 = 20i32
+pub const SIGWINCH: i32 = 28i32
+pub const SIG_IGN: u64 = 1u64
+pub const WNOHANG: i32 = 1i32
+pub const PTRACE_PEEKDATA: i64 = 2i64
+pub const PTRACE_POKEDATA: i64 = 5i64
+pub const PTRACE_POKEUSER: i64 = 6i64
+pub const PTRACE_CONT: i64 = 7i64
+pub const PTRACE_GETREGS: i64 = 12i64
+pub const PTRACE_SETREGS: i64 = 13i64
+pub const PTRACE_ATTACH: i64 = 16i64
+pub const PTRACE_DETACH: i64 = 17i64
+pub const PTRACE_SYSCALL: i64 = 24i64
+pub const PTRACE_SETOPTIONS: i64 = 0x4200i64
+pub const PTRACE_GETEVENTMSG: i64 = 0x4201i64
+pub const PTRACE_O_TRACESYSGOOD: u64 = 1u64
+pub const PTRACE_O_TRACEFORK: u64 = 2u64
+pub const REG_ORIG_RAX_OFFSET: u64 = 120u64
+pub const SYS_READ: u64 = 0u64
+pub const SYS_WRITE: u64 = 1u64
+pub const SYS_CLOSE: u64 = 3u64
+pub const SYS_MMAP: u64 = 9u64
+pub const SYS_MUNMAP: u64 = 11u64
+pub const SYS_RT_SIGACTION: u64 = 13u64
+pub const SYS_IOCTL: u64 = 16u64
+pub const SYS_DUP2: u64 = 33u64
+pub const SYS_FORK: u64 = 57u64
+pub const SYS_WAIT4: u64 = 61u64
+pub const SYS_SETPGID: u64 = 109u64
+pub const SYS_SETSID: u64 = 112u64
+pub const SYS_GETSID: u64 = 124u64
+pub const SYS_OPENAT: u64 = 257u64
+pub const SYS_ERROR_LIMIT: u64 = 18446744073709551615u64 - 4094u64

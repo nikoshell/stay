@@ -1,0 +1,605 @@
+namespace stay
+
+pub fn choose_session_dir() -> Option<str> needs { std.sys.Env, Sys, std.os.Libc } {
+    if std.sys.Env.var("STAY_DIR") is .Some(v) {
+        if v.len() > 0u64 {
+            if ensure_dir(v) {
+                return .Some(v)
+            }
+            return .None
+        }
+    }
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(v) {
+        if v.len() > 0u64 {
+            let cand: str = "${v}/stay"
+            if ensure_dir(cand) {
+                return .Some(cand)
+            }
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(v) {
+        if v.len() > 0u64 {
+            let cand: str = "${v}/.cache/stay"
+            if ensure_dir(cand) {
+                return .Some(cand)
+            }
+        }
+    }
+    let uid: u32 = Sys.getuid()
+    let fallback: str = "/tmp/stay-${uid}"
+    if ensure_dir(fallback) {
+        return .Some(fallback)
+    }
+    .None
+}
+
+pub fn ensure_dir(dir: str) -> bool needs { std.os.Libc, Sys } {
+    let ok: bool = try {
+        std.os.mkdir_all(dir)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    if !ok {
+        return false
+    }
+    provide { std.mem.Arena } {
+        let c = try {
+            std.ffi.CStr.from_str(dir)?
+        } catch {
+            std.Malformed { .. } => {
+                return false
+            },
+        }
+        let ptr: u64 = std.ffi.CStr.as_ptr(c)
+        Sys.chmod_ptr(ptr, 448u32) == 0i32
+    }
+}
+
+pub fn valid_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n == 0u64 || n > 64u64 {
+        return false
+    }
+    if name.byte(0u64) == 46u8 {
+        return false
+    }
+    for i: u64 in 0..n {
+        let b: u8 = name.byte(i)
+        let ok: bool = (b >= 97u8 && b <= 122u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 48u8 && b <= 57u8)
+            || b == 95u8 || b == 45u8 || b == 46u8
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn sock_path(dir: str, name: str) -> str {
+    "${dir}/${name}.sock"
+}
+
+pub fn session_alive(path: str) -> bool needs { Sys, std.os.Libc } {
+    let ok: bool = try {
+        let fd = std.os.unix_connect(path)?
+        let raw: i32 = std.os.into_raw(move fd)
+        let _ = Sys.close(raw)
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    ok
+}
+
+pub fn default_winsize() -> WinSize {
+    WinSize { rows: 24u16, cols: 80u16, xpixel: 0u16, ypixel: 0u16 }
+}
+
+pub fn get_winsize(fd: i32) -> WinSize needs { Sys } {
+    let ws: WinSize = WinSize { rows: 0u16, cols: 0u16, xpixel: 0u16, ypixel: 0u16 }
+    let r: i32 = Sys.ioctl_ws_out(fd, TIOCGWINSZ, mut ws)
+    if r == 0i32 && ws.rows > 0u16 && ws.cols > 0u16 {
+        return ws
+    }
+    default_winsize()
+}
+
+pub fn set_winsize(fd: i32, rows: u16, cols: u16) needs { Sys } {
+    let ws: WinSize = WinSize {
+        rows: if rows > 0u16 { rows } else { 24u16 },
+        cols: if cols > 0u16 { cols } else { 80u16 },
+        xpixel: 0u16,
+        ypixel: 0u16,
+    }
+    let _ = Sys.ioctl_ws_in(fd, TIOCSWINSZ, ws)
+}
+
+pub fn make_raw(fd: i32) -> Option<Termios> needs { Sys } {
+    let tio: Termios = Termios {
+        iflag: 0u32, oflag: 0u32, cflag: 0u32, lflag: 0u32,
+        line: 0u8, cc: [0u8; 32], ispeed: 0u32, ospeed: 0u32,
+    }
+    if Sys.tcgetattr(fd, mut tio) != 0i32 {
+        return .None
+    }
+    let saved: Termios = tio
+    let raw: Termios = Termios {
+        iflag: tio.iflag & ~(1515u32),
+        oflag: tio.oflag & ~(1u32),
+        cflag: (tio.cflag & ~(304u32)) | 48u32,
+        lflag: tio.lflag & ~(32843u32),
+        line: tio.line,
+        cc: tio.cc,
+        ispeed: tio.ispeed,
+        ospeed: tio.ospeed,
+    }
+    raw.cc[5] = 0u8
+    raw.cc[6] = 1u8
+    if Sys.tcsetattr(fd, TCSANOW, raw) != 0i32 {
+        return .None
+    }
+    .Some(saved)
+}
+
+pub fn restore_term(fd: i32, saved: Termios) needs { Sys } {
+    let _ = Sys.tcsetattr(fd, TCSANOW, saved)
+}
+
+pub fn wait_for_stop(pid: i32) needs { std.os.Libc, std.sys.Fs, Sys } {
+    let tries: u64 = 0u64
+    while tries < 100u64 {
+        let path: str = "/proc/${pid}/stat"
+        let text: str = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } => {
+                return
+            },
+            std.Malformed { .. } => {
+                return
+            },
+        }
+        if proc_state(text) == 84u8 {
+            return
+        }
+        let _ = Sys.usleep(10000u32)
+        tries += 1u64
+    }
+}
+
+pub fn proc_state(stat: str) -> u8 {
+    let close_paren: u64 = find_last_paren(stat)
+    let idx: u64 = close_paren + 2u64
+    if idx < stat.len() {
+        return stat.byte(idx)
+    }
+    0u8
+}
+
+pub fn find_last_paren(s: str) -> u64 {
+    let i: u64 = s.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.byte(i) == 41u8 {
+            return i
+        }
+    }
+    0u64
+}
+
+pub fn proc_stat_fields(stat: str) -> (u8, i32, i32) {
+    let state: u8 = proc_state(stat)
+    let cp: u64 = find_last_paren(stat)
+    let rest_start: u64 = if cp + 2u64 <= stat.len() { cp + 2u64 } else { stat.len() }
+    let rest: str = stat[rest_start..].clone()
+    let parts: Vec<str> = rest.split(" ")
+    let ppid: i32 = if parts.len() > 1u64 { parse_i32_field(parts[1]) } else { 0i32 }
+    let pgrp: i32 = if parts.len() > 2u64 { parse_i32_field(parts[2]) } else { 0i32 }
+    let sid: i32 = if parts.len() > 3u64 { parse_i32_field(parts[3]) } else { 0i32 }
+    let _ = ppid
+    (state, pgrp, sid)
+}
+
+pub fn parse_i32_field(s: str) -> i32 {
+    let v: i64 = try {
+        std.num.parse_i64(s)?
+    } catch {
+        std.Malformed { .. } => 0i64,
+        std.Overflow { .. } => 0i64,
+    }
+    v.to_i32()
+}
+
+pub fn read_proc_stat(pid: i32) -> Option<(u8, i32, i32)> needs { std.sys.Fs } {
+    let path: str = "/proc/${pid}/stat"
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            return .None
+        },
+        std.Malformed { .. } => {
+            return .None
+        },
+    }
+    .Some(proc_stat_fields(text))
+}
+
+pub fn write_text(fd: i32, text: str) needs { Sys } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let _ = write_all_raw(fd, bytes.view_of())
+}
+
+pub fn open_pty(rows: u16, cols: u16) -> Result<(i32, str), str> needs { Sys } {
+    let master: i32 = Sys.posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC)
+    if master < 0i32 {
+        return .Err("cannot open /dev/ptmx")
+    }
+    if Sys.grantpt(master) != 0i32 || Sys.unlockpt(master) != 0i32 {
+        let _ = Sys.close(master)
+        return .Err("cannot initialize pty")
+    }
+    let sbuf: [u8; 128] = [0u8; 128]
+    if Sys.ptsname_r(master, mut sbuf, 128u64) != 0i32 {
+        let _ = Sys.close(master)
+        return .Err("cannot resolve pty slave")
+    }
+    let maybe_slave = cstr_to_str(sbuf)
+    if maybe_slave is .None {
+        let _ = Sys.close(master)
+        return .Err("invalid pty slave path")
+    }
+    let slave_path: str = maybe_slave ?? ""
+    set_winsize(master, rows, cols)
+    .Ok((master, slave_path))
+}
+
+pub fn shell_quote_command(command: Vec<str>) -> str {
+    let out: Vec<u8> = Vec.new<u8>()
+    for i: u64 in 0..command.len() {
+        if i > 0u64 {
+            out.push_byte(32u8)
+        }
+        let arg: str = command[i]
+        let safe: bool = arg.len() > 0u64
+        for j: u64 in 0..arg.len() {
+            let b: u8 = arg.byte(j)
+            let ok: bool = (b >= 97u8 && b <= 122u8)
+                || (b >= 65u8 && b <= 90u8)
+                || (b >= 48u8 && b <= 57u8)
+                || b == 95u8 || b == 45u8 || b == 46u8 || b == 47u8
+                || b == 58u8 || b == 61u8 || b == 64u8 || b == 44u8
+                || b == 43u8 || b == 37u8
+            if !ok {
+                safe = false
+            }
+        }
+        if safe {
+            for j: u64 in 0..arg.len() {
+                out.push_byte(arg.byte(j))
+            }
+        } else {
+            out.push_byte(39u8)
+            for j: u64 in 0..arg.len() {
+                let b: u8 = arg.byte(j)
+                if b == 39u8 {
+                    out.push_byte(39u8)
+                    out.push_byte(92u8)
+                    out.push_byte(39u8)
+                    out.push_byte(39u8)
+                } else {
+                    out.push_byte(b)
+                }
+            }
+            out.push_byte(39u8)
+        }
+    }
+    out.push_byte(13u8)
+    out.into_str_lossy()
+}
+
+pub fn range_has(data: [u8], from: u64, to: u64, needle: u8) -> bool {
+    let i: u64 = from
+    while i < to && i < data.len() {
+        if data[i] == needle {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+pub fn filter_replay(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let n: u64 = data.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = data[i]
+        if b != 27u8 {
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+        if i + 1u64 >= n {
+            break
+        }
+        let c: u8 = data[i + 1u64]
+        if c == 91u8 {
+            let j: u64 = i + 2u64
+            let final_idx: u64 = n
+            let found: bool = false
+            while j < n {
+                let x: u8 = data[j]
+                if x >= 64u8 && x <= 126u8 {
+                    final_idx = j
+                    found = true
+                    break
+                }
+                if x < 32u8 {
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                break
+            }
+            let final_b: u8 = data[final_idx]
+            let prefix: u8 = if i + 2u64 < final_idx { data[i + 2u64] } else { 0u8 }
+            let has_dollar: bool = range_has(data, i + 2u64, final_idx, 36u8)
+            let is_query: bool = final_b == 99u8
+                || final_b == 110u8
+                || final_b == 116u8
+                || (final_b == 112u8 && has_dollar)
+                || (final_b == 113u8 && prefix == 62u8)
+                || (final_b == 117u8 && prefix == 63u8)
+                || (final_b == 121u8 && has_dollar)
+            if !is_query {
+                let k: u64 = i
+                while k <= final_idx {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = final_idx + 1u64
+            continue
+        }
+        if c == 93u8 {
+            let j: u64 = i + 2u64
+            let payload_end: u64 = n
+            let term_end: u64 = n
+            let found: bool = false
+            while j < n {
+                let x: u8 = data[j]
+                if x == 7u8 {
+                    payload_end = j
+                    term_end = j + 1u64
+                    found = true
+                    break
+                }
+                if x == 27u8 && j + 1u64 < n && data[j + 1u64] == 92u8 {
+                    payload_end = j
+                    term_end = j + 2u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                break
+            }
+            if !range_has(data, i + 2u64, payload_end, 63u8) {
+                let k: u64 = i
+                while k < term_end {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = term_end
+            continue
+        }
+        if c == 80u8 {
+            let j: u64 = i + 2u64
+            let payload_end: u64 = n
+            let term_end: u64 = n
+            let found: bool = false
+            while j < n {
+                if data[j] == 27u8 && j + 1u64 < n && data[j + 1u64] == 92u8 {
+                    payload_end = j
+                    term_end = j + 2u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                break
+            }
+            let is_query: bool = (payload_end >= i + 4u64)
+                && (data[i + 2u64] == 36u8 || data[i + 2u64] == 43u8)
+                && data[i + 3u64] == 113u8
+            if !is_query {
+                let k: u64 = i
+                while k < term_end {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = term_end
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out
+}
+
+pub fn proc_tpgid(stat: str) -> i32 {
+    let cp: u64 = find_last_paren(stat)
+    let rest_start: u64 = if cp + 2u64 <= stat.len() { cp + 2u64 } else { stat.len() }
+    let rest: str = stat[rest_start..].clone()
+    let parts: Vec<str> = rest.split(" ")
+    if parts.len() > 5u64 {
+        return parse_i32_field(parts[5])
+    }
+    0i32
+}
+
+pub fn read_proc_tpgid(pid: i32) -> i32 needs { std.sys.Fs } {
+    let path: str = "/proc/${pid}/stat"
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            return 0i32
+        },
+        std.Malformed { .. } => {
+            return 0i32
+        },
+    }
+    proc_tpgid(text)
+}
+
+pub fn filter_responses(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let n: u64 = data.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = data[i]
+        if b != 27u8 {
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+        if i + 1u64 >= n {
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+        let c: u8 = data[i + 1u64]
+        if c == 91u8 {
+            let j: u64 = i + 2u64
+            let final_idx: u64 = n
+            let found: bool = false
+            while j < n {
+                let x: u8 = data[j]
+                if x >= 64u8 && x <= 126u8 {
+                    final_idx = j
+                    found = true
+                    break
+                }
+                if x < 32u8 {
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                let k: u64 = i
+                while k < n {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+                break
+            }
+            let final_b: u8 = data[final_idx]
+            let prefix: u8 = if i + 2u64 < final_idx { data[i + 2u64] } else { 0u8 }
+            let has_dollar: bool = range_has(data, i + 2u64, final_idx, 36u8)
+            let is_response: bool = final_b == 99u8
+                || (final_b == 121u8 && has_dollar)
+                || (final_b == 117u8 && prefix == 63u8)
+                || final_b == 116u8
+            if !is_response {
+                let k: u64 = i
+                while k <= final_idx {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = final_idx + 1u64
+            continue
+        }
+        if c == 93u8 {
+            let j: u64 = i + 2u64
+            let payload_end: u64 = n
+            let term_end: u64 = n
+            let found: bool = false
+            while j < n {
+                let x: u8 = data[j]
+                if x == 7u8 {
+                    payload_end = j
+                    term_end = j + 1u64
+                    found = true
+                    break
+                }
+                if x == 27u8 && j + 1u64 < n && data[j + 1u64] == 92u8 {
+                    payload_end = j
+                    term_end = j + 2u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                let k: u64 = i
+                while k < n {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+                break
+            }
+            let has_rgb: bool = range_has(data, i + 2u64, payload_end, 114u8)
+                && range_has(data, i + 2u64, payload_end, 103u8)
+                && range_has(data, i + 2u64, payload_end, 98u8)
+            let has_q: bool = range_has(data, i + 2u64, payload_end, 63u8)
+            let is_response: bool = has_rgb || has_q
+            if !is_response {
+                let k: u64 = i
+                while k < term_end {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = term_end
+            continue
+        }
+        if c == 80u8 {
+            let j: u64 = i + 2u64
+            let payload_end: u64 = n
+            let term_end: u64 = n
+            let found: bool = false
+            while j < n {
+                if data[j] == 27u8 && j + 1u64 < n && data[j + 1u64] == 92u8 {
+                    payload_end = j
+                    term_end = j + 2u64
+                    found = true
+                    break
+                }
+                j += 1u64
+            }
+            if !found {
+                let k: u64 = i
+                while k < n {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+                break
+            }
+            let is_response: bool = payload_end >= i + 4u64
+                && data[i + 2u64] == 62u8
+                && data[i + 3u64] == 124u8
+            if !is_response {
+                let k: u64 = i
+                while k < term_end {
+                    out.push_byte(data[k])
+                    k += 1u64
+                }
+            }
+            i = term_end
+            continue
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out
+}

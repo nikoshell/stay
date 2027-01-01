@@ -1,0 +1,408 @@
+namespace stay
+
+pub const USAGE: str = "stay - detachable terminal sessions with process adoption\n\nusage:\n  stay new [name] [command...]   create a session and attach\n  stay attach <session>          attach to a running session\n  stay detach [session]          detach all clients from a session\n  stay list                      list sessions\n  stay adopt <pid> [name]        adopt a running process into a session\n  stay kill <session>            stop a session\n\naliases:\n  stay                           open or create the default session\n  stay -a <pid>                  same as stay adopt <pid>\n  stay -l                        same as stay list\n  stay -d [session]              same as stay detach [session]\n\ndetach from an attached terminal with Ctrl-\\\\\n"
+
+pub fn print_out(s: str) needs { Sys } {
+    write_text(1i32, s)
+}
+
+pub fn print_err(s: str) needs { Sys } {
+    write_text(2i32, s)
+}
+
+pub fn read_status(fd: i32) -> str needs { Sys } {
+    let out: Vec<u8> = Vec.with_capacity(256u64)
+    let buf: [u8; 512] = [0u8; 512]
+    while true {
+        let n: i64 = Sys.read(fd, mut buf, 512u64)
+        if n <= 0i64 {
+            break
+        }
+        let got: u64 = n.to_u64()
+        out.push_bytes(buf[0..got])
+    }
+    out.into_str_lossy()
+}
+
+pub fn wait_socket_gone(path: str) needs { Sys, std.os.Libc } {
+    let tries: u64 = 0u64
+    while tries < 80u64 {
+        if !session_alive(path) {
+            return
+        }
+        let _ = Sys.usleep(50000u32)
+        tries += 1u64
+    }
+}
+
+pub fn cmd_list(dir: str) -> u8 needs { Sys, std.os.Libc } {
+    if !ensure_dir(dir) {
+        print_err("stay: cannot create session directory\n")
+        return 1u8
+    }
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.os.list_dir(dir)?
+    } catch {
+        std.os.Errno { .. } => {
+            print_err("stay: cannot read session directory\n")
+            return 1u8
+        },
+    }
+    let found: u64 = 0u64
+    for e in entries {
+        let fname: str = e.name
+        if fname.ends_with(".sock") {
+            let name_len: u64 = fname.len() - 5u64
+            let sname: str = fname[0..name_len]
+            let path: str = sock_path(dir, sname)
+            let raw: i32 = try {
+                let fd = std.os.unix_connect(path)?
+                std.os.into_raw(move fd)
+            } catch {
+                std.os.Errno { .. } => -1i32,
+            }
+            if raw < 0i32 {
+                let line: str = "${sname}\tstale\n"
+                print_out(line)
+            } else {
+                let ok: bool = send_empty(raw, MSG_INFO)
+                let maybe: Option<Frame> = if ok { read_frame(raw) } else { .None }
+                if maybe is .Some(frame) {
+                    if frame.typ == MSG_INFO_REPLY {
+                        let text: str = frame.payload.into_str_lossy()
+                        let trimmed: str = text.trim()
+                        let parts: Vec<str> = trimmed.split(" ")
+                        if parts.len() >= 3u64 {
+                            let line: str = "${sname}\tpid=${parts[1]}\tattached=${parts[2]}\n"
+                            print_out(line)
+                        } else {
+                            let line: str = "${sname}\t${trimmed}\n"
+                            print_out(line)
+                        }
+                        found += 1u64
+                    } else {
+                        let line: str = "${sname}\tstale\n"
+                        print_out(line)
+                    }
+                } else {
+                    let line: str = "${sname}\tstale\n"
+                    print_out(line)
+                }
+                let _ = Sys.close(raw)
+            }
+        }
+    }
+    if found == 0u64 {
+        print_err("no running sessions\n")
+    }
+    0u8
+}
+
+pub fn cmd_detach(dir: str, maybe_name: Option<str>) -> u8 needs { Sys, std.os.Libc, std.sys.Env } {
+    let maybe_resolved: Option<str> = match maybe_name {
+        .Some(v) => .Some(v.clone()),
+        .None => std.sys.Env.var("STAY_SESSION"),
+    }
+    if maybe_resolved is .None {
+        print_err("stay: not inside a session (pass a session name or set STAY_SESSION)\n")
+        return 1u8
+    }
+    let name: str = maybe_resolved ?? ""
+    let path: str = sock_path(dir, name)
+    let raw: i32 = try {
+        let fd = std.os.unix_connect(path)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            print_err("stay: no session '${name}'\n")
+            return 1u8
+        },
+    }
+    let _ = send_empty(raw, MSG_DETACH_ALL)
+    let _ = read_frame(raw)
+    let _ = Sys.close(raw)
+    print_out("detached ${name}\n")
+    0u8
+}
+
+pub fn cmd_kill(dir: str, name: str) -> u8 needs { Sys, std.os.Libc } {
+    let path: str = sock_path(dir, name)
+    let raw: i32 = try {
+        let fd = std.os.unix_connect(path)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            std.os.unlink_quiet(path)
+            print_err("stay: no session '${name}'\n")
+            return 1u8
+        },
+    }
+    let _ = send_empty(raw, MSG_KILL)
+    let _ = read_frame(raw)
+    let _ = Sys.close(raw)
+    wait_socket_gone(path)
+    print_out("killed ${name}\n")
+    0u8
+}
+
+@derive(Copy)
+pub enum NewMode {
+    Create,
+    OpenOrCreate,
+}
+
+pub fn cmd_new(
+    dir: str,
+    name: str,
+    command: Vec<str>,
+    mode: NewMode,
+) -> u8 needs { Sys, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    if !valid_name(name) {
+        print_err("stay: invalid session name '${name}'\n")
+        return 1u8
+    }
+    if !ensure_dir(dir) {
+        print_err("stay: cannot create session directory\n")
+        return 1u8
+    }
+    let path: str = sock_path(dir, name)
+    if session_alive(path) {
+        if mode is NewMode.Create {
+            print_err("stay: session '${name}' already exists\n")
+            return 1u8
+        }
+        return attach_session(dir, name)
+    }
+    std.os.unlink_quiet(path)
+
+    let ws: WinSize = get_winsize(0i32)
+    let pair = try {
+        std.os.unix_pair()?
+    } catch {
+        std.os.Errno { .. } => {
+            print_err("stay: cannot create status channel\n")
+            return 1u8
+        },
+    }
+    let r0: i32 = std.os.into_raw(move pair.0)
+    let r1: i32 = std.os.into_raw(move pair.1)
+    let child: i32 = Sys.fork()
+    if child < 0i32 {
+        let _ = Sys.close(r0)
+        let _ = Sys.close(r1)
+        print_err("stay: fork failed\n")
+        return 1u8
+    }
+    if child == 0i32 {
+        let _ = Sys.close(r0)
+        let _ = Sys.setsid()
+        run_new_daemon(dir, name, command, ws.rows, ws.cols, r1)
+        return 0u8
+    }
+    let _ = Sys.close(r1)
+    let status: str = read_status(r0)
+    let _ = Sys.close(r0)
+    if !status.starts_with("OK") {
+        if status.len() > 0u64 {
+            print_err(status)
+        } else {
+            print_err("stay: session failed to start\n")
+        }
+        return 1u8
+    }
+    attach_session(dir, name)
+}
+
+pub fn parse_pid(text: str) -> Option<i32> {
+    let res: Option<u64> = try {
+        Option.Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+    if res is .None {
+        return .None
+    }
+    let v: u64 = res ?? 0u64
+    if v == 0u64 || v > 2147483647u64 {
+        return .None
+    }
+    .Some(v.to_i32())
+}
+
+pub fn cmd_adopt(
+    dir: str,
+    pid: i32,
+    maybe_name: Option<str>,
+) -> u8 needs { Sys, std.os.Libc, std.sys.Fs } {
+    if pid <= 1i32 {
+        print_err("stay: invalid pid\n")
+        return 1u8
+    }
+    let name: str = match maybe_name {
+        .Some(v) => v,
+        .None => "adopt-${pid}",
+    }
+    if !valid_name(name) {
+        print_err("stay: invalid session name '${name}'\n")
+        return 1u8
+    }
+    if !ensure_dir(dir) {
+        print_err("stay: cannot create session directory\n")
+        return 1u8
+    }
+    let path: str = sock_path(dir, name)
+    if session_alive(path) {
+        print_err("stay: session '${name}' already exists\n")
+        return 1u8
+    }
+    std.os.unlink_quiet(path)
+
+    let ws: WinSize = get_winsize(0i32)
+    let pair = try {
+        std.os.unix_pair()?
+    } catch {
+        std.os.Errno { .. } => {
+            print_err("stay: cannot create status channel\n")
+            return 1u8
+        },
+    }
+    let r0: i32 = std.os.into_raw(move pair.0)
+    let r1: i32 = std.os.into_raw(move pair.1)
+    let child: i32 = Sys.fork()
+    if child < 0i32 {
+        let _ = Sys.close(r0)
+        let _ = Sys.close(r1)
+        print_err("stay: fork failed\n")
+        return 1u8
+    }
+    if child == 0i32 {
+        let _ = Sys.close(r0)
+        let _ = Sys.setsid()
+        run_adopt_daemon(dir, name, pid, ws.rows, ws.cols, r1)
+        return 0u8
+    }
+    let _ = Sys.close(r1)
+    let status: str = read_status(r0)
+    let _ = Sys.close(r0)
+    if !status.starts_with("OK") {
+        if status.len() > 0u64 {
+            print_err(status)
+        } else {
+            print_err("stay: adopt failed\n")
+        }
+        return 1u8
+    }
+    attach_session(dir, name)
+}
+
+pub fn main() -> u8 {
+    provide { Sys, std.sys.Host, std.os.Libc } {
+    let args: Vec<str> = std.os.args()
+    let maybe_dir: Option<str> = choose_session_dir()
+    if maybe_dir is .None {
+        print_err("stay: cannot create session directory\n")
+        return 1u8
+    }
+    let dir: str = maybe_dir ?? ""
+    if args.len() == 0u64 {
+        return cmd_new(dir, "default", Vec.new<str>(), NewMode.OpenOrCreate)
+    }
+    let a0: str = args[0]
+    if a0 == "new" || a0 == "n" {
+        if args.len() == 1u64 {
+            return cmd_new(dir, "default", Vec.new<str>(), NewMode.Create)
+        }
+        if args[1] == "--" {
+            let command: Vec<str> = Vec.new<str>()
+            for i: u64 in 2..args.len() {
+                command.push(args[i].clone())
+            }
+            return cmd_new(dir, "default", command, NewMode.Create)
+        }
+        if args[1].starts_with("-") {
+            print_err("stay: unknown option '${args[1]}'\n")
+            return 1u8
+        }
+        let name: str = args[1].clone()
+        let command: Vec<str> = Vec.new<str>()
+        for i: u64 in 2..args.len() {
+            command.push(args[i].clone())
+        }
+        return cmd_new(dir, name, command, NewMode.Create)
+    }
+    if a0 == "attach" || a0 == "a" {
+        if args.len() < 2u64 {
+            print_err("stay: attach requires a session name\n")
+            return 1u8
+        }
+        let name: str = args[1]
+        let path: str = sock_path(dir, name)
+        if !session_alive(path) {
+            print_err("stay: no session '${name}'\n")
+            return 1u8
+        }
+        return attach_session(dir, name)
+    }
+    if a0 == "detach" || a0 == "d" {
+        if args.len() >= 2u64 {
+            return cmd_detach(dir, .Some(args[1].clone()))
+        }
+        return cmd_detach(dir, .None)
+    }
+    if a0 == "list" || a0 == "ls" || a0 == "l" {
+        return cmd_list(dir)
+    }
+    if a0 == "kill" || a0 == "k" {
+        if args.len() < 2u64 {
+            print_err("stay: kill requires a session name\n")
+            return 1u8
+        }
+        return cmd_kill(dir, args[1])
+    }
+    if a0 == "adopt" {
+        if args.len() < 2u64 {
+            print_err("stay: adopt requires a pid\n")
+            return 1u8
+        }
+        let maybe_pid = parse_pid(args[1])
+        if maybe_pid is .None {
+            print_err("stay: invalid pid '${args[1]}'\n")
+            return 1u8
+        }
+        let pid: i32 = maybe_pid ?? 0i32
+        let maybe_name: Option<str> = if args.len() >= 3u64 { .Some(args[2].clone()) } else { .None }
+        return cmd_adopt(dir, pid, maybe_name)
+    }
+    if a0 == "-a" {
+        if args.len() < 2u64 {
+            print_err("stay: -a requires a pid\n")
+            return 1u8
+        }
+        let maybe_pid = parse_pid(args[1])
+        if maybe_pid is .None {
+            print_err("stay: invalid pid '${args[1]}'\n")
+            return 1u8
+        }
+        let pid: i32 = maybe_pid ?? 0i32
+        let maybe_name: Option<str> = if args.len() >= 3u64 { .Some(args[2].clone()) } else { .None }
+        return cmd_adopt(dir, pid, maybe_name)
+    }
+    if a0 == "-l" || a0 == "-L" {
+        return cmd_list(dir)
+    }
+    if a0 == "-d" {
+        if args.len() >= 2u64 {
+            return cmd_detach(dir, .Some(args[1].clone()))
+        }
+        return cmd_detach(dir, .None)
+    }
+    if a0 == "-h" || a0 == "--help" || a0 == "help" {
+        print_out(USAGE)
+        return 0u8
+    }
+    print_err("stay: unknown command '${a0}'\n")
+    print_err(USAGE)
+    1u8
+}
+}

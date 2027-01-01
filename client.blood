@@ -1,0 +1,109 @@
+namespace stay
+
+pub fn attach_loop(sock: i32, name: str, ws0: WinSize) -> u8 needs { Sys } {
+    let hello: Vec<u8> = pack_size(ws0.rows, ws0.cols)
+    if !send_frame(sock, MSG_HELLO, hello.view_of()) {
+        return 1u8
+    }
+    let buf: [u8; 4096] = [0u8; 4096]
+    let last_rows: u16 = ws0.rows
+    let last_cols: u16 = ws0.cols
+    while true {
+        let ws: WinSize = get_winsize(0)
+        if ws.rows != last_rows || ws.cols != last_cols {
+            last_rows = ws.rows
+            last_cols = ws.cols
+            let p: Vec<u8> = pack_size(ws.rows, ws.cols)
+            let _ = send_frame(sock, MSG_RESIZE, p.view_of())
+        }
+        let fds: [PollFd; 2] = [
+            PollFd { fd: 0i32, events: POLLIN, revents: 0i16 },
+            PollFd { fd: sock, events: POLLIN, revents: 0i16 },
+        ]
+        let pr: i32 = Sys.poll(fds, 2u64, 100i32)
+        if pr <= 0i32 {
+            continue
+        }
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0i16 {
+            let n: i64 = Sys.read(0i32, mut buf, 4096u64)
+            if n <= 0i64 {
+                let _ = send_empty(sock, MSG_DETACH)
+                return 0u8
+            }
+            let got: u64 = n.to_u64()
+            let chunk: [u8] = buf[0..got]
+            let di: u64 = got
+            for i: u64 in 0..got {
+                if chunk[i] == 28u8 {
+                    di = i
+                    break
+                }
+            }
+            if di < got {
+                if di > 0u64 {
+                    let pre: [u8] = chunk[0..di]
+                    let _ = send_frame(sock, MSG_INPUT, pre)
+                }
+                let _ = send_empty(sock, MSG_DETACH)
+                return 0u8
+            }
+            if !send_frame(sock, MSG_INPUT, chunk) {
+                return 1u8
+            }
+        }
+        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0i16 {
+            let maybe: Option<Frame> = read_frame(sock)
+            if maybe is .None {
+                return 0u8
+            }
+            let frame: Frame = maybe ?? Frame { typ: 0u8, payload: Vec.new<u8>() }
+            if frame.typ == MSG_OUTPUT {
+                if !write_all_raw(1i32, frame.payload.view_of()) {
+                    return 0u8
+                }
+            } else if frame.typ == MSG_DETACHED {
+                return 0u8
+            } else if frame.typ == MSG_EXITED {
+                let _ = write_all_raw(2i32, frame.payload.view_of())
+                return 0u8
+            } else if frame.typ == MSG_ERROR {
+                let _ = write_all_raw(2i32, frame.payload.view_of())
+                return 1u8
+            } else if frame.typ == MSG_INFO_REPLY {
+                let _ = write_all_raw(1i32, frame.payload.view_of())
+            }
+        }
+    }
+    0u8
+}
+
+pub fn attach_session(dir: str, name: str) -> u8 needs { Sys, std.os.Libc } {
+    let path: str = sock_path(dir, name)
+    let sock: i32 = try {
+        let fd = std.os.unix_connect(path)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            write_text(2i32, "stay: no session '${name}'\n")
+            return 1u8
+        },
+    }
+    let ws: WinSize = get_winsize(0i32)
+    let raw_opt: Option<Termios> = make_raw(0i32)
+    match raw_opt {
+        .None => {
+            write_text(2i32, "stay: stdin is not a terminal\n")
+            let _ = Sys.close(sock)
+            1u8
+        },
+        .Some(saved) => {
+            let code: u8 = attach_loop(sock, name, ws)
+            restore_term(0i32, saved)
+            let _ = Sys.close(sock)
+            if code == 0u8 {
+                write_text(2i32, "\n[detached from ${name}]\n")
+            }
+            code
+        },
+    }
+}

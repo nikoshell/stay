@@ -1,0 +1,164 @@
+namespace stay
+
+test "valid_name rules" {
+    assert valid_name("work")
+    assert valid_name("a-b_c.d")
+    assert valid_name("S1")
+    assert !valid_name("")
+    assert !valid_name(".hidden")
+    assert !valid_name("a/b")
+    assert !valid_name("a b")
+    assert !valid_name("a:b")
+}
+
+test "sock_path joins directory and suffix" {
+    assert sock_path("/tmp/stay", "work") == "/tmp/stay/work.sock"
+}
+
+test "encode_frame builds header and payload" {
+    let f: Vec<u8> = encode_frame(MSG_INPUT, [1u8, 2u8, 3u8])
+    assert f.len() == 8u64
+    assert f[0] == MSG_INPUT
+    assert f[1] == 0u8
+    assert f[2] == 0u8
+    assert f[3] == 0u8
+    assert f[4] == 3u8
+    assert f[5] == 1u8
+    assert f[6] == 2u8
+    assert f[7] == 3u8
+}
+
+test "encode_frame empty payload" {
+    let f: Vec<u8> = encode_frame(MSG_DETACH, [])
+    assert f.len() == 5u64
+    assert f[0] == MSG_DETACH
+    assert f[4] == 0u8
+}
+
+test "pack and unpack terminal size" {
+    let p: Vec<u8> = pack_size(24u16, 80u16)
+    assert p.len() == 4u64
+    assert p[0] == 0u8
+    assert p[1] == 24u8
+    assert p[2] == 0u8
+    assert p[3] == 80u8
+    assert unpack_rows(p.view_of()) == 24u16
+    assert unpack_cols(p.view_of()) == 80u16
+}
+
+test "unpack falls back on short payload" {
+    assert unpack_rows([]) == 24u16
+    assert unpack_cols([]) == 80u16
+}
+
+test "proc_state reads state after comm" {
+    assert proc_state("123 (bash) S 1 123 123 34816") == 83u8
+    assert proc_state("123 (a) (b) R 1 2 3") == 82u8
+}
+
+test "proc_stat_fields parses ppid pgrp sid" {
+    let f = proc_stat_fields("123 (sh) S 1 123 456 789 0")
+    assert f.0 == 83u8
+    assert f.1 == 123i32
+    assert f.2 == 456i32
+}
+
+test "parse_i32_field handles bad input" {
+    assert parse_i32_field("42") == 42i32
+    assert parse_i32_field("-7") == -7i32
+    assert parse_i32_field("garbage") == 0i32
+}
+
+test "default_winsize is 24 by 80" {
+    let ws = default_winsize()
+    assert ws.rows == 24u16
+    assert ws.cols == 80u16
+}
+
+test "parse_pid accepts positive pids only" {
+    let ok = match parse_pid("1234") {
+        .Some(v) => v == 1234i32,
+        .None => false,
+    }
+    assert ok
+    let bad = match parse_pid("notapid") {
+        .Some(_) => false,
+        .None => true,
+    }
+    assert bad
+    let zero = match parse_pid("0") {
+        .Some(_) => false,
+        .None => true,
+    }
+    assert zero
+}
+
+test "shell_quote_command wraps unsafe args" {
+    let cmd: Vec<str> = Vec.new<str>()
+    cmd.push("nvim")
+    cmd.push("my file.txt")
+    cmd.push("it's")
+    let line: str = shell_quote_command(cmd)
+    assert line == "nvim 'my file.txt' 'it'\\''s'\r"
+}
+
+test "shell_quote_command leaves safe args bare" {
+    let cmd: Vec<str> = Vec.new<str>()
+    cmd.push("sh")
+    cmd.push("-c")
+    cmd.push("echo")
+    let line: str = shell_quote_command(cmd)
+    assert line == "sh -c echo\r"
+}
+
+test "filter_replay removes terminal queries and keeps output" {
+    let raw: Vec<u8> = std.bytes.of_str("A")
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[?69$$p").view_of())
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[?1049h").view_of())
+    raw.push_bytes(std.bytes.of_str("B").view_of())
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("]11;?").view_of())
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("\\").view_of())
+    raw.push_bytes(std.bytes.of_str("C").view_of())
+    let out: Vec<u8> = filter_replay(raw.view_of())
+    let text: str = out.into_str_lossy()
+    assert text.contains("A")
+    assert text.contains("B")
+    assert text.contains("C")
+    assert text.contains("[?1049h")
+    assert !text.contains("69$$p")
+    assert !text.contains("]11;?")
+}
+
+test "filter_replay keeps plain text and strips device attributes" {
+    let raw: Vec<u8> = std.bytes.of_str("hello")
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[c").view_of())
+    raw.push_bytes(std.bytes.of_str("world").view_of())
+    let text: str = filter_replay(raw.view_of()).into_str_lossy()
+    assert text == "helloworld"
+}
+
+test "filter_responses drops terminal replies but keeps keys" {
+    let raw: Vec<u8> = Vec.new<u8>()
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[A").view_of())
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[?69;0$$y").view_of())
+    raw.push_byte(27u8)
+    raw.push_bytes(std.bytes.of_str("[6;35;116;770;1276t").view_of())
+    raw.push_bytes(std.bytes.of_str("ok").view_of())
+    let out: str = filter_responses(raw.view_of()).into_str_lossy()
+    assert out.contains("[A")
+    assert out.contains("ok")
+    assert !out.contains("69;0$$y")
+    assert !out.contains("1276t")
+}
+
+test "proc_tpgid reads foreground group field" {
+    assert proc_tpgid("123 (sh) S 1 123 456 789 456 0") == 456i32
+    assert proc_tpgid("123 (sh) S 1 123 456 789 999 0") == 999i32
+}

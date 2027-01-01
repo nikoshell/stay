@@ -1,0 +1,443 @@
+namespace stay
+
+pub const MAX_CLIENTS: u64 = 60u64
+pub const HISTORY_CAP: u64 = 1048576u64
+
+pub fn send_status(fd: i32, text: str) needs { Sys } {
+    let bytes: Vec<u8> = std.bytes.of_str(text)
+    let _ = write_all_raw(fd, bytes.view_of())
+}
+
+pub fn redirect_std_to_null() needs { Sys, std.os.Libc } {
+    let raw: i32 = try {
+        let fd = std.os.open("/dev/null", O_RDWR, 0u32)?
+        std.os.into_raw(move fd)
+    } catch {
+        std.os.Errno { .. } => {
+            return
+        },
+    }
+    let _ = Sys.dup2(raw, 0i32)
+    let _ = Sys.dup2(raw, 1i32)
+    let _ = Sys.dup2(raw, 2i32)
+    if raw > 2i32 {
+        let _ = Sys.close(raw)
+    }
+}
+
+pub fn run_loop(
+    listener: i32,
+    master_fd: i32,
+    pid: i32,
+    name: str,
+    sock_path: str,
+    initial_input: str,
+    shell_pid: i32,
+) -> bool needs { Sys, std.os.Libc, std.sys.Fs } {
+    let _ = Sys.signal(SIGPIPE, SIG_IGN)
+    let clients: Vec<i32> = Vec.with_capacity(16u64)
+    let history: Vec<u8> = Vec.with_capacity(4096u64)
+    let buf: [u8; 65536] = [0u8; 65536]
+    let kill_req: bool = false
+    let exited: bool = false
+    let initial_sent: bool = initial_input.len() == 0u64
+    let ticks: u64 = 0u64
+
+    while true {
+        let fds: [PollFd; 64] = [PollFd { fd: -1i32, events: 0i16, revents: 0i16 }; 64]
+        fds[0] = PollFd { fd: listener, events: POLLIN, revents: 0i16 }
+        fds[1] = PollFd { fd: master_fd, events: POLLIN, revents: 0i16 }
+        let nfds: u64 = 2u64 + clients.len()
+        for i: u64 in 0..clients.len() {
+            fds[2u64 + i] = PollFd { fd: clients[i], events: POLLIN, revents: 0i16 }
+        }
+        let pr: i32 = Sys.poll(fds, nfds, 250i32)
+        ticks += 1u64
+        if pr <= 0i32 {
+            if !initial_sent && ticks >= 4u64 {
+                let cmd_bytes: Vec<u8> = std.bytes.of_str(initial_input)
+                let _ = write_all_raw(master_fd, cmd_bytes.view_of())
+                initial_sent = true
+            }
+            continue
+        }
+        if !initial_sent && (((fds[1].revents & POLLIN) != 0i16) || ticks >= 4u64) {
+            let cmd_bytes: Vec<u8> = std.bytes.of_str(initial_input)
+            let _ = write_all_raw(master_fd, cmd_bytes.view_of())
+            initial_sent = true
+        }
+
+        if (fds[0].revents & POLLIN) != 0i16 {
+            let cfd: i32 = Sys.accept(listener, .None, .None)
+            if cfd >= 0i32 {
+                let maybe_frame: Option<Frame> = read_frame(cfd)
+                if maybe_frame is .Some(frame) {
+                    if frame.typ == MSG_HELLO {
+                        if clients.len() < MAX_CLIENTS {
+                            let rows: u16 = unpack_rows(frame.payload.view_of())
+                            let cols: u16 = unpack_cols(frame.payload.view_of())
+                            let ok: bool = true
+                            let off: u64 = 0u64
+                            let replay: Vec<u8> = filter_replay(history.view_of())
+                            let hv: [u8] = replay.view_of()
+                            while off < hv.len() {
+                                let end: u64 = if off + 32768u64 < hv.len() { off + 32768u64 } else { hv.len() }
+                                let chunk: [u8] = hv[off..end]
+                                if !send_frame(cfd, MSG_OUTPUT, chunk) {
+                                    ok = false
+                                    break
+                                }
+                                off = end
+                            }
+                            if ok {
+                                clients.push(cfd)
+                                set_winsize(master_fd, rows, cols)
+                                let _ = Sys.kill(pid, SIGWINCH)
+                            } else {
+                                let _ = Sys.close(cfd)
+                            }
+                        } else {
+                            let _ = send_frame(cfd, MSG_ERROR, std.bytes.of_str("too many clients\n").view_of())
+                            let _ = Sys.close(cfd)
+                        }
+                    } else if frame.typ == MSG_INFO {
+                        let info: str = "${name} ${pid} ${clients.len()}\n"
+                        let bytes: Vec<u8> = std.bytes.of_str(info)
+                        let _ = send_frame(cfd, MSG_INFO_REPLY, bytes.view_of())
+                        let _ = Sys.close(cfd)
+                    } else if frame.typ == MSG_KILL {
+                        let okbytes: Vec<u8> = std.bytes.of_str("ok\n")
+                        let _ = send_frame(cfd, MSG_INFO_REPLY, okbytes.view_of())
+                        let _ = Sys.close(cfd)
+                        kill_req = true
+                        break
+                    } else if frame.typ == MSG_DETACH_ALL {
+                        let ci: u64 = clients.len()
+                        while ci > 0u64 {
+                            ci -= 1u64
+                            let c: i32 = clients[ci]
+                            let _ = send_empty(c, MSG_DETACHED)
+                            let _ = Sys.close(c)
+                        }
+                        clients.clear()
+                        let okbytes: Vec<u8> = std.bytes.of_str("detached\n")
+                        let _ = send_frame(cfd, MSG_INFO_REPLY, okbytes.view_of())
+                        let _ = Sys.close(cfd)
+                    } else {
+                        let _ = Sys.close(cfd)
+                    }
+                } else {
+                    let _ = Sys.close(cfd)
+                }
+            }
+        }
+
+        let master_rev: i16 = fds[1].revents
+        if (master_rev & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0i16 {
+            let n: i64 = Sys.read(master_fd, mut buf, 65536u64)
+            if n > 0i64 {
+                let got: u64 = n.to_u64()
+                let chunk: [u8] = buf[0..got]
+                history.push_bytes(chunk)
+                if history.len() > HISTORY_CAP {
+                    let extra: u64 = history.len() - HISTORY_CAP
+                    std.Vec.drop_front(mut history, extra)
+                }
+                let frame_bytes: Vec<u8> = encode_frame(MSG_OUTPUT, chunk)
+                let ci: u64 = clients.len()
+                while ci > 0u64 {
+                    ci -= 1u64
+                    let c: i32 = clients[ci]
+                    if !write_all_raw(c, frame_bytes.view_of()) {
+                        let _ = Sys.close(c)
+                        let _ = clients.try_remove(ci)
+                    }
+                }
+            } else if n == 0i64 {
+                exited = true
+                break
+            } else {
+                exited = true
+                break
+            }
+        }
+
+        let ci_start: u64 = clients.len()
+        if ci_start > 0u64 {
+            let ci: u64 = ci_start
+            while ci > 0u64 {
+                ci -= 1u64
+                let c: i32 = clients[ci]
+                let rev: i16 = fds[2u64 + ci].revents
+                if (rev & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0i16 {
+                    let maybe_frame: Option<Frame> = read_frame(c)
+                    let keep: bool = true
+                    if maybe_frame is .Some(frame) {
+                        if frame.typ == MSG_INPUT {
+                            let payload: [u8] = frame.payload.view_of()
+                            if shell_pid > 0i32 && range_has(payload, 0u64, payload.len(), 27u8) && read_proc_tpgid(pid) == shell_pid {
+                                let filtered: Vec<u8> = filter_responses(payload)
+                                let _ = write_all_raw(master_fd, filtered.view_of())
+                            } else {
+                                let _ = write_all_raw(master_fd, payload)
+                            }
+                        } else if frame.typ == MSG_RESIZE {
+                            let rows: u16 = unpack_rows(frame.payload.view_of())
+                            let cols: u16 = unpack_cols(frame.payload.view_of())
+                            set_winsize(master_fd, rows, cols)
+                            let _ = Sys.kill(pid, SIGWINCH)
+                        } else if frame.typ == MSG_DETACH {
+                            let _ = send_empty(c, MSG_DETACHED)
+                            keep = false
+                        } else {
+                            keep = false
+                        }
+                    } else {
+                        keep = false
+                    }
+                    if !keep {
+                        let _ = Sys.close(c)
+                        let _ = clients.try_remove(ci)
+                    }
+                }
+            }
+        }
+
+        if kill_req || exited {
+            break
+        }
+    }
+
+    let ci: u64 = clients.len()
+    while ci > 0u64 {
+        ci -= 1u64
+        let c: i32 = clients[ci]
+        let _ = send_frame(c, MSG_EXITED, std.bytes.of_str("session ended\n").view_of())
+        let _ = Sys.close(c)
+    }
+    clients.clear()
+    let _ = listener
+    let _ = sock_path
+    kill_req
+}
+
+pub fn run_new_daemon(
+    dir: str,
+    name: str,
+    command: Vec<str>,
+    rows: u16,
+    cols: u16,
+    status_fd: i32,
+) needs { Sys, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    redirect_std_to_null()
+    let path: str = sock_path(dir, name)
+    std.os.unlink_quiet(path)
+    let listener_raw: i32 = try {
+        let lfd = std.os.unix_listen_with_mode(path, 16i32, 384u32)?
+        std.os.into_raw(move lfd)
+    } catch {
+        std.os.Errno { .. } => {
+            send_status(status_fd, "ERR cannot bind session socket\n")
+            let _ = Sys.close(status_fd)
+            return
+        },
+    }
+
+    let master: i32 = 0i32
+    let slave_path: str = ""
+    match open_pty(rows, cols) {
+        .Ok(pair) => {
+            master = pair.0
+            slave_path = pair.1
+        },
+        .Err(msg) => {
+            let text: str = "ERR ${msg}\n"
+            send_status(status_fd, text)
+            let _ = Sys.close(status_fd)
+            let _ = Sys.close(listener_raw)
+            std.os.unlink_quiet(path)
+            return
+        },
+    }
+
+    let program: str = if std.sys.Env.var("SHELL") is .Some(sh) {
+        if sh.len() > 0u64 { sh.clone() } else { "/bin/sh" }
+    } else {
+        "/bin/sh"
+    }
+    let args: Vec<str> = Vec.new<str>()
+    let initial_text: str = if command.len() > 0u64 {
+        shell_quote_command(command)
+    } else {
+        ""
+    }
+
+    let child_pid: i32 = provide { std.mem.Arena } {
+        let prog_c = try {
+            std.ffi.CStr.from_str(program)?
+        } catch {
+            std.Malformed { .. } => {
+                send_status(status_fd, "ERR invalid program name\n")
+                let _ = Sys.close(status_fd)
+                let _ = Sys.close(listener_raw)
+                let _ = Sys.close(master)
+                std.os.unlink_quiet(path)
+                return
+            },
+        }
+        let prog_ptr: u64 = std.ffi.CStr.as_ptr(prog_c)
+        let argv_ptrs: Vec<u64> = Vec.with_capacity(args.len() + 2u64)
+        argv_ptrs.push(prog_ptr)
+        for i: u64 in 0..args.len() {
+            let a_c = try {
+                std.ffi.CStr.from_str(args[i])?
+            } catch {
+                std.Malformed { .. } => {
+                    send_status(status_fd, "ERR invalid argument\n")
+                    let _ = Sys.close(status_fd)
+                    let _ = Sys.close(listener_raw)
+                    let _ = Sys.close(master)
+                    std.os.unlink_quiet(path)
+                    return
+                },
+            }
+            argv_ptrs.push(std.ffi.CStr.as_ptr(a_c))
+        }
+        argv_ptrs.push(0u64)
+        let env_name_c = try {
+            std.ffi.CStr.from_str("STAY_SESSION")?
+        } catch {
+            std.Malformed { .. } => {
+                send_status(status_fd, "ERR cannot prepare environment\n")
+                let _ = Sys.close(status_fd)
+                let _ = Sys.close(listener_raw)
+                let _ = Sys.close(master)
+                std.os.unlink_quiet(path)
+                return
+            },
+        }
+        let env_val_c = try {
+            std.ffi.CStr.from_str(name)?
+        } catch {
+            std.Malformed { .. } => {
+                send_status(status_fd, "ERR cannot prepare environment\n")
+                let _ = Sys.close(status_fd)
+                let _ = Sys.close(listener_raw)
+                let _ = Sys.close(master)
+                std.os.unlink_quiet(path)
+                return
+            },
+        }
+        let slave_c = try {
+            std.ffi.CStr.from_str(slave_path)?
+        } catch {
+            std.Malformed { .. } => {
+                send_status(status_fd, "ERR cannot prepare pty path\n")
+                let _ = Sys.close(status_fd)
+                let _ = Sys.close(listener_raw)
+                let _ = Sys.close(master)
+                std.os.unlink_quiet(path)
+                return
+            },
+        }
+        let env_name_ptr: u64 = std.ffi.CStr.as_ptr(env_name_c)
+        let env_val_ptr: u64 = std.ffi.CStr.as_ptr(env_val_c)
+        let slave_ptr: u64 = std.ffi.CStr.as_ptr(slave_c)
+        let child: i32 = Sys.fork()
+        if child == 0i32 {
+            let _ = Sys.close(master)
+            let _ = Sys.close(listener_raw)
+            let _ = Sys.close(status_fd)
+            let _ = Sys.setsid()
+            let sfd: i32 = Sys.open_ptr(slave_ptr, O_RDWR, 0u32)
+            if sfd >= 0i32 {
+                let _ = Sys.dup2(sfd, 0i32)
+                let _ = Sys.dup2(sfd, 1i32)
+                let _ = Sys.dup2(sfd, 2i32)
+                if sfd > 2i32 {
+                    let _ = Sys.close(sfd)
+                }
+            }
+            let _ = Sys.setenv_ptr(env_name_ptr, env_val_ptr, 1i32)
+            let _ = Sys.execvp_ptr(prog_ptr, argv_ptrs.view_of())
+            Sys.exit_now(127i32)
+            return
+        }
+        child
+    }
+    if child_pid < 0i32 {
+        send_status(status_fd, "ERR fork failed\n")
+        let _ = Sys.close(status_fd)
+        let _ = Sys.close(listener_raw)
+        let _ = Sys.close(master)
+        std.os.unlink_quiet(path)
+        return
+    }
+
+    send_status(status_fd, "OK\n")
+    let _ = Sys.close(status_fd)
+    let kill_req: bool = run_loop(listener_raw, master, child_pid, name, path, initial_text, child_pid)
+    if kill_req {
+        let _ = Sys.kill(-child_pid, SIGTERM)
+        let _ = Sys.kill(child_pid, SIGTERM)
+        let _ = Sys.usleep(200000u32)
+        let _ = Sys.kill(-child_pid, SIGKILL)
+        let _ = Sys.kill(child_pid, SIGKILL)
+    } else {
+        let st: i32 = 0i32
+        let _ = Sys.waitpid(child_pid, mut st, WNOHANG)
+    }
+    let _ = Sys.close(master)
+    let _ = Sys.close(listener_raw)
+    std.os.unlink_quiet(path)
+}
+
+pub fn run_adopt_daemon(
+    dir: str,
+    name: str,
+    target_pid: i32,
+    rows: u16,
+    cols: u16,
+    status_fd: i32,
+ ) needs { Sys, std.os.Libc, std.sys.Fs } {
+    redirect_std_to_null()
+    let path: str = sock_path(dir, name)
+    std.os.unlink_quiet(path)
+    let listener_raw: i32 = try {
+        let lfd = std.os.unix_listen_with_mode(path, 16i32, 384u32)?
+        std.os.into_raw(move lfd)
+    } catch {
+        std.os.Errno { .. } => {
+            send_status(status_fd, "ERR cannot bind session socket\n")
+            let _ = Sys.close(status_fd)
+            return
+        },
+    }
+
+    let master_res: Result<i32, str> = make_adopted_pty(target_pid, rows, cols)
+    let master_fd: i32 = match master_res {
+        .Ok(fd) => fd,
+        .Err(msg) => {
+            let text: str = "ERR ${msg}\n"
+            send_status(status_fd, text)
+            let _ = Sys.close(status_fd)
+            let _ = Sys.close(listener_raw)
+            std.os.unlink_quiet(path)
+            return
+        },
+    }
+
+    send_status(status_fd, "OK\n")
+    let _ = Sys.close(status_fd)
+    let kill_req: bool = run_loop(listener_raw, master_fd, target_pid, name, path, "", 0i32)
+    if kill_req {
+        let _ = Sys.kill(-target_pid, SIGTERM)
+        let _ = Sys.kill(target_pid, SIGTERM)
+        let _ = Sys.usleep(200000u32)
+        let _ = Sys.kill(-target_pid, SIGKILL)
+        let _ = Sys.kill(target_pid, SIGKILL)
+    }
+    let _ = Sys.close(master_fd)
+    let _ = Sys.close(listener_raw)
+    std.os.unlink_quiet(path)
+}
