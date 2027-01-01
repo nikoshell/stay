@@ -84,6 +84,7 @@ jobs:
           sudo apt-get install -y dpkg-dev apt-utils gnupg
           mkdir -p public/pool/main/s/stay public/dists/stable/main/binary-amd64
           cp dist/*.deb public/pool/main/s/stay/
+          cp site/index.html public/index.html
           cd public
           dpkg-scanpackages --multiversion pool /dev/null > dists/stable/main/binary-amd64/Packages
           gzip -9c dists/stable/main/binary-amd64/Packages > dists/stable/main/binary-amd64/Packages.gz
